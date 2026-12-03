@@ -465,7 +465,7 @@
               <div class="field">
                 <label for="f-pay">支払方法<span class="req">必須</span></label>
                 <select id="f-pay"></select>
-                <div class="hint">立替を選ぶと、返金までこの1件で追いかけます。</div>
+                <div class="hint">立替の精算は、ここに入れたあと別にマネーフォワードで申請してください。</div>
               </div>
               <div class="field">
                 <label for="f-deliver">納品先</label>
@@ -479,7 +479,7 @@
                 <button type="button" class="chip" aria-pressed="true" data-v="事前">これから買う（事前申請）</button>
                 <button type="button" class="chip" aria-pressed="false" data-v="事後">もう買った（事後精算）</button>
               </div>
-              <div class="hint">事前に出しておけば、買ったあとに領収書を上げるだけで返金まで進みます。</div>
+              <div class="hint">ここは事前申請と予算の把握のためです。<b>Choreiaに入れても精算にはなりません。</b>精算はこれまでどおりマネーフォワードで申請してください。</div>
             </div>
             <div class="row2">
               <div class="field">
@@ -753,14 +753,14 @@ var EN = {
   '項目（勘定科目）':'Account Item','迷ったら「ほかを探す」から近いものを選んでください。違っていれば承認者が差し戻します。':'If unsure, pick the closest one under "Search others". The approver will send it back if it is wrong.',
   '購入先':'Vendor','店名・会社名':'Shop Name / Company Name',
   'インボイスNo':'Invoice No.','仕訳に要ります。請求書の登録番号です。立替なら空で構いません。':'Required for journal entries. This is the registration number on the invoice. Leave blank for employee reimbursements.',
-  '支払方法':'Payment Method','立替を選ぶと、返金までこの1件で追いかけます。':'If you select "Employee Reimbursement," we will track this single case until the refund is complete.',
+  '支払方法':'Payment Method','立替の精算は、ここに入れたあと別にマネーフォワードで申請してください。':'For employee reimbursements, file the expense claim separately as before.',
   '納品先':'Delivery Location','D-BASE / M2事務所 など':'Bengaluru office / Pune office / Mumbai office',
   '事業（補助事業のときだけ）':'Project (Only for subsidized projects)','事業によって必要な証憑が変わります。':'Required evidence changes depending on the project.',
   '請求書の原本は郵送されますか':'Will the original invoice be mailed?','郵送なし':'No mailing','郵送あり':'To be mailed',
   '証憑':'Evidence','見積書・請求書など。あとから足せます。':'Attach the invoice to Google Drive. You can add more later.',
   // 購入フォーム（暫定訳）
   '立替の申請':'Employee reimbursement','これから買う（事前申請）':'Buying later (advance request)','もう買った（事後精算）':'Already bought (reimbursement)',
-  '事前に出しておけば、買ったあとに領収書を上げるだけで返金まで進みます。':'Submit in advance, then just upload the receipt after buying and the refund will proceed.',
+  'ここは事前申請と予算の把握のためです。':'This is for advance requests and budget tracking.','Choreiaに入れても精算にはなりません。':'Entering it in Choreia does not get you reimbursed.','精算はこれまでどおりマネーフォワードで申請してください。':'Please file the expense claim separately as before.',
   '発注した日':'Order date','納品予定日':'Expected delivery date','検収日（納品された日）':'Acceptance date (date delivered)','納品後に入れます。あとから足せます。':'Fill in after delivery. Can be added later.',
   'チェックに出す':'Submit for review','下書きで保存':'Save as draft','記入':'Entry','承認者のチェック':'Approver review','社長のチェック':'President review','今回は不要':'Not needed this time','必要になります':'Will be required','経理・支払':'Accounting / payment',
   '保存中…':'Saving…','が空です。埋めてから出してください。':'is required. Please fill it in before submitting.','保存できませんでした。':'Could not save.','下書きで保存しました':'Saved as draft','をチェックに出しました':'submitted for review',
@@ -768,7 +768,7 @@ var EN = {
   'No':'No','記入日':'Date','税込':'Incl. Tax','いまどこ':'Status','件':'','足りないものがあります。':'Some items are missing.','を直してください。':'need your attention.','見る':'View',
   'まだ何も出していません。下の欄から記入してください。':'Nothing submitted yet. Use the form below.','差し戻し：':'Returned: ','がまだです':' still missing','直して出す':'Fix and resubmit','取り下げる':'Withdraw','証憑を上げる':'Upload evidence','出す':'Submit',
   '出したあとは直せません。チェックの前なら取り下げ、差し戻されたら直して出し直しです。':'Entries cannot be edited after submission. Withdraw before review, or fix and resubmit if returned.',
-  '差し戻し':'Returned','下書き':'Draft','チェック待ち':'Awaiting review','社長待ち':'Awaiting president','取り下げ':'Withdrawn','支払済':'Paid','領収書待ち':'Awaiting receipt','返金待ち':'Awaiting refund','支払待ち':'Awaiting payment',
+  '差し戻し':'Returned','下書き':'Draft','チェック待ち':'Awaiting review','社長待ち':'Awaiting president','取り下げ':'Withdrawn','支払済':'Paid','領収書待ち':'Awaiting receipt','承認済（精算はMFで）':'Approved (file claim separately)','支払待ち':'Awaiting payment',
   '一般ユーザ':'User','承認者':'Approver','経理':'Accounting','社長':'President',
   // 証憑
   '見積書':'Quotation','発注書':'Purchase Order','納品書':'Delivery Note','請求書':'Invoice','領収書':'Receipt','振込証憑':'Transfer Proof','その他':'Other',
@@ -819,7 +819,7 @@ Object.assign(EN, {
     'You cannot edit here. Ask accounting to correct it. Every change is kept in the History tab.',
   '下書き':'Draft','チェック待ち':'Awaiting review','社長待ち':'Awaiting CEO',
   '承認済':'Approved','支払済':'Paid','差し戻し':'Sent back','取り下げ':'Withdrawn',
-  '領収書待ち':'Awaiting receipt','返金待ち':'Awaiting refund','支払待ち':'Awaiting payment',
+  '領収書待ち':'Awaiting receipt','承認済（精算はMFで）':'Approved (file claim separately)','支払待ち':'Awaiting payment',
   'CSVで出す':'Export CSV','補助事業ごとに証憑をまとめる':'Bundle evidence by project',
   // 課のコスト
   '課のコスト':'Department costs',
@@ -960,7 +960,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-10-27 v54';
+var BUILD = '2026-12-03 v55';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 5;
@@ -2174,7 +2174,7 @@ function statusPill(e){
   if(s===ST.OK){
     if(String(e['種別']).indexOf('立替')===0 && String(e['領収書']).toUpperCase()!=='TRUE')
       return '<span class="pill p-info">'+tx('領収書待ち')+'</span>';
-    if(String(e['種別']).indexOf('立替')===0) return '<span class="pill p-info">'+tx('返金待ち')+(e['返金日']?' '+md(e['返金日']):'')+'</span>';
+    if(String(e['種別']).indexOf('立替')===0) return '<span class="pill p-info">'+tx('承認済（精算はMFで）')+'</span>';
     return '<span class="pill p-info">'+tx('支払待ち')+(e['支払日']?' '+md(e['支払日']):'')+'</span>';
   }
   return '<span class="pill p-mute">'+esc(s||'')+'</span>';
