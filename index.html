@@ -960,7 +960,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-03 v55';
+var BUILD = '2026-12-07 v56';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 5;
@@ -2243,13 +2243,28 @@ function canCheck(e){
   if(me.role==='mgr') return e['状態']===ST.WAIT && inMyCharge(e);
   return false;
 }
-function renderApprove(){
-  var list = DB['購入'].filter(canCheck)
-    .sort(function(a,b){ return String(a['記入日時']).localeCompare(String(b['記入日時'])); });
-  $('cnt-approve').textContent = list.length;
-  $('cnt-approve').hidden = !list.length;
-  if(!list.length){ $('approve-list').innerHTML = '<div class="empty">チェック待ちはありません。</div>'; return; }
-  $('approve-list').innerHTML = '<div style="display:grid;gap:14px">' + list.map(function(e){
+/* この記入をチェックする承認者（担当部署に、記入した人の部署か費用負担部門が入っている人。本人は除く）。 */
+function approversOf(e){
+  var who = String(e['記入者メール']||'').toLowerCase();
+  var wd = personDepts()[who] || [];
+  return (DB['人']||[]).filter(function(u){
+    var em = String(u['メール']||'').toLowerCase();
+    if(u['ロール']!=='mgr' || !em || em===who) return false;
+    var d = deptsOf(u['部門']);
+    return d.indexOf(e['部門'])>=0 || wd.some(function(x){ return d.indexOf(x)>=0; });
+  });
+}
+/* 経理の画面で「自分が見る分」か。自分の部署の分と、担当の承認者がいない分。
+   ほかの課の承認者がいる分は下に分けて出す（経理はいつでも代わりに通せる）。 */
+function accOwn(e){
+  if(e['状態']!==ST.WAIT) return false;
+  var who = String(e['記入者メール']||'').toLowerCase();
+  var mine = deptsOf(me.dept);
+  if(who !== me.email.toLowerCase() &&
+     (mine.indexOf(e['部門'])>=0 || (personDepts()[who]||[]).some(function(d){ return mine.indexOf(d)>=0; }))) return true;
+  return !approversOf(e).length;
+}
+function approveCard(e, waitFor){
     var need = e['状態']===ST.PRES ? '<span class="pill p-bad">社長のチェック待ち</span>'
       : (num(e['税込'])>=presLimit() ? '<span class="pill p-warn">通すと社長へ回ります</span>' : '');
     var miss = evMissing(e);
@@ -2266,6 +2281,7 @@ function renderApprove(){
         esc(e['部門'])+' ／ '+esc(e['項目']||(isEn()?'no account item':'項目未設定'))+' ／ '+esc(e['購入先']||(isEn()?'no vendor':'購入先未記入'))+' ／ '+esc(e['支払方法']||'')+
         (isEn()?'  —  entered by ':'　—　記入 ')+esc(e['記入者'])+'（'+md(e['記入日時'])+'）</div>'+
       '<div style="color:var(--sub);font-size:.85rem;margin-top:4px">'+(isEn()?'Purpose: ':'理由：')+esc(e['購入理由'])+'</div>'+
+      (waitFor ? '<div style="color:var(--sub);font-size:.85rem;margin-top:4px">'+esc(T('チェックする人：','Approver: ')+waitFor)+'</div>' : '')+
       (miss.length ? '<div style="margin-top:8px"><span class="pill p-warn">'+esc(evNames(miss))+(isEn()?' still missing':'がまだ')+'</span></div>' : '')+
       (e['証憑フォルダ'] ? '<div class="filelist"><a href="'+esc(e['証憑フォルダ'])+'" target="_blank" rel="noopener">証憑フォルダを開く</a></div>' : '')+
       (blank.length ? '<div style="margin-top:8px"><span class="pill p-bad">'+esc(blank.join(isEn()?', ':'・'))+
@@ -2275,7 +2291,26 @@ function renderApprove(){
         : '<button class="btn" data-ok="'+e._row+'">チェック済にする</button>')+
       '<button class="btn ghost" data-rej="'+e._row+'">差し戻す</button></div>'+
       '</div></div>';
-  }).join('') + '</div>';
+}
+function renderApprove(){
+  var list = DB['購入'].filter(canCheck)
+    .sort(function(a,b){ return String(a['記入日時']).localeCompare(String(b['記入日時'])); });
+  var own = me.role==='acc' ? list.filter(accOwn) : list;
+  var other = me.role==='acc' ? list.filter(function(e){ return !accOwn(e); }) : [];
+  $('cnt-approve').textContent = own.length;
+  $('cnt-approve').hidden = !own.length;
+  var h = own.length ? '<div style="display:grid;gap:14px">' + own.map(function(e){ return approveCard(e,''); }).join('') + '</div>'
+    : '<div class="empty">チェック待ちはありません。</div>';
+  if(other.length){
+    h += '<details style="margin-top:22px"><summary style="cursor:pointer;color:var(--sub);font-size:.9rem">'+
+      esc(T('ほかの課の承認者が見る分（'+other.length+'件）。経理は代わりに通せます。',
+            'Waiting for other departments\' approvers ('+other.length+'). Accounting can approve on their behalf.'))+'</summary>'+
+      '<div style="display:grid;gap:14px;margin-top:14px">' + other.map(function(e){
+        var w = e['状態']===ST.PRES ? '' : approversOf(e).map(function(u){ return u['名前'] || String(u['メール']).split('@')[0]; }).join(isEn()?', ':'、');
+        return approveCard(e, w);
+      }).join('') + '</div></details>';
+  }
+  $('approve-list').innerHTML = h;
 }
 async function doApprove(row){
   var e = DB['購入'].filter(function(x){ return x._row===row; })[0]; if(!e) return;
