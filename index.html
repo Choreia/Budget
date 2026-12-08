@@ -94,6 +94,19 @@
   .field > label{font-size:.79rem; font-weight:700; color:var(--sub); letter-spacing:.03em}
   .req{color:var(--bad); font-weight:700; margin-left:4px; font-size:.75rem}
   .hint{font-size:.74rem; color:var(--muted); line-height:1.6}
+  /* 記入欄の「必須」と注意書きは赤で大きめに。小さくて気づかれなかった（名波さん 2026-12-08） */
+  #apply .req{font-size:.8rem; background:var(--bad-soft); padding:1px 7px; border-radius:4px; margin-left:6px}
+  #apply .field .hint{font-size:.84rem; color:var(--bad); font-weight:500}
+  /* 記入した内容をぜんぶ並べる表（チェックする・出したもの） */
+  .det{display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px 20px;
+    font-size:.85rem; margin:10px 0 0; padding:12px 14px; background:var(--panel); border:1px solid var(--line); border-radius:8px}
+  .det > div{display:flex; gap:10px; min-width:0}
+  .det > div.wide{grid-column:1/-1}
+  .det dt{color:var(--muted); flex:0 0 7.5em; margin:0}
+  .det dd{margin:0; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap}
+  .det dd.none{color:var(--muted)}
+  tr.detrow td{background:var(--panel); padding-top:0}
+  tr.detrow .det{margin-top:0; border:none; padding:6px 0 10px}
   input[type=text], input[type=date], textarea, select{
     font-family:inherit; font-size:.9rem; color:var(--ink); background:var(--paper);
     border:1px solid var(--line2); border-radius:8px; padding:9px 11px; width:100%}
@@ -960,7 +973,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-07 v56';
+var BUILD = '2026-12-08 v57';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 5;
@@ -2162,6 +2175,61 @@ function clearForm(){
   editing = null; editingExisting = null; showEditBanner();
 }
 
+/* 記入した内容をぜんぶ並べる。記入欄にある項目は空でも「未記入」と出す（何が空かも見えるように）。
+   承認やチェックの記録は入っているものだけ。名波さん 2026-12-08「入力した項目は全部表示してほしい」。 */
+function entryDetails(e){
+  var none = '<dd class="none">'+esc(T('未記入','—'))+'</dd>';
+  var out = [];
+  function add(label, val, opt){
+    opt = opt || {};
+    var has = val!=null && String(val).trim()!=='';
+    if(!has && opt.skipEmpty) return;
+    out.push('<div'+(opt.wide?' class="wide"':'')+'><dt>'+esc(label)+'</dt>'+
+      (has ? '<dd>'+(opt.html ? val : esc(val))+'</dd>' : none)+'</div>');
+  }
+  var inr = localeOf()==='in';
+  var purpose = (PURPOSES.filter(function(p){ return p.key===e['目的']; })[0]||{}).label || e['目的'];
+  var evs = EV_TYPES.filter(function(k){ return String(e[k]).toUpperCase()==='TRUE'; });
+  add(tx('購入理由'), e['購入理由'], {wide:true});
+  add(tx('費用負担部門'), e['部門']);
+  add(tx('項目'), e['項目']);
+  add(T('目的','Purpose'), purpose, {skipEmpty:true});
+  add(T('勘定科目','Account'), e['勘定科目'], {skipEmpty:true});
+  add(tx('購入先'), e['購入先']);
+  add(tx('インボイスNo'), e['インボイスNo']);
+  add(tx('税込'), num(e['税込']) ? yen(e['税込']) : '');
+  add(tx('税抜'), num(e['税抜']) ? yen(e['税抜']) : '');
+  if(inr){
+    add('GST rate', e['GST率']!=='' && e['GST率']!=null ? e['GST率']+'%' : '');
+    add('TDS rate', e['TDS率']!=='' && e['TDS率']!=null ? e['TDS率']+'%' : '');
+    add('TDS amount', num(e['TDS額']) ? yen(e['TDS額']) : '', {skipEmpty:true});
+    add('Pay to vendor', num(e['支払額']) ? yen(e['支払額']) : '', {skipEmpty:true});
+    add('HSN / SAC', e['HSNコード']);
+  }
+  add(tx('支払方法'), e['支払方法']);
+  add(T('立替','Reimbursement'), e['立替区分']==='事前' ? T('これから買う（事前申請）','Before purchase')
+                                : e['立替区分']==='事後' ? T('もう買った（事後精算）','After purchase') : '', {skipEmpty:true});
+  add(tx('事業'), e['事業'] || T('なし','None'));
+  add(tx('納品先'), e['納品先']);
+  add(tx('発注した日'), ymd(e['発注日']));
+  add(tx('納品予定日'), ymd(e['納品予定日']));
+  add(T('検収日','Acceptance date'), ymd(e['検収日']));
+  add(T('原本の郵送','Original by post'), e['原本郵送']==='有' ? T('郵送あり','Yes') : T('郵送なし','No'));
+  add(T('支払期限','Payment due'), ymd(e['支払期限']), {skipEmpty:true});
+  add(tx('支払日'), ymd(e['支払日']), {skipEmpty:true});
+  add(T('返金日','Refunded on'), ymd(e['返金日']), {skipEmpty:true});
+  add(tx('証憑'), (evs.length ? esc(evNames(evs)) : '')+
+    (e['証憑フォルダ'] ? (evs.length?'　':'')+'<a href="'+esc(e['証憑フォルダ'])+'" target="_blank" rel="noopener">'+esc(T('フォルダを開く','Open folder'))+'</a>' : ''),
+    {html:true});
+  add(T('備考','Notes'), e['備考'], {wide:true, skipEmpty:true});
+  function who(n, d){ return n ? n + (ymd(d) ? '（'+ymd(d)+'）' : '') : ''; }
+  add(T('記入','Entered'), who(e['記入者'], e['記入日時']));
+  add(T('チェック','Reviewed'), who(e['チェック者'], e['チェック日時']), {skipEmpty:true});
+  add(T('社長','President'), who(e['社長承認者'], e['社長承認日時']), {skipEmpty:true});
+  add(T('差し戻しの理由','Reason returned'), e['差戻理由'], {wide:true, skipEmpty:true});
+  return '<dl class="det">'+out.join('')+'</dl>';
+}
+
 /* ==================== わたしの記入 ==================== */
 function statusPill(e){
   var s = e['状態'];
@@ -2182,6 +2250,7 @@ function statusPill(e){
 /* 出したものの一覧は、進んでいるものと、終わって30日以内のものだけを出す。
    ずっと増え続けないように（名波さん 2026-09-30）。古いものはボタンで開く。 */
 var showAllMine = false;
+var myOpen = {};   // 「記入した内容を見る」で開いている記入（id → true）
 var MY_RECENT_DAYS = 30;
 function isDone(e){ return e['状態']===ST.PAID || e['状態']===ST.WD; }
 function doneDate(e){ return ymd(e['支払日'] || e['更新日時'] || e['記入日時']); }
@@ -2215,9 +2284,13 @@ function renderMy(){
     else if(e['状態']===ST.DRAFT) act = fixBtn + '<button class="btn sm" data-send="'+e._row+'">'+tx('出す')+'</button>'+wdBtn;
     else if(e['状態']===ST.WD) act = '<button class="btn ghost sm" data-copy="'+e._row+'">'+esc(T('写して出し直す','Copy and resubmit'))+'</button>';
     else if(miss.length) act = '<button class="btn sm" data-ev="'+e._row+'">'+tx('証憑を上げる')+'</button>';
+    var open = myOpen[e.id];
     return '<tr><td class="mono">'+esc(e.id)+'</td><td class="mono">'+md(e['記入日時'])+'</td>'+
-      '<td class="name">'+esc(e['品名'])+(sub.length?'<small>'+sub.join(' ／ ')+'</small>':'')+'</td>'+
-      '<td class="num">'+Number(num(e['税込'])).toLocaleString('ja-JP')+'</td><td>'+statusPill(e)+'</td><td>'+act+'</td></tr>';
+      '<td class="name">'+esc(e['品名'])+(sub.length?'<small>'+sub.join(' ／ ')+'</small>':'')+
+        '<button type="button" class="btn ghost sm" style="margin-top:4px" data-det="'+esc(e.id)+'" aria-expanded="'+(open?'true':'false')+'">'+
+        esc(open ? T('記入した内容をしまう','Hide details') : T('記入した内容を見る','Show details'))+'</button></td>'+
+      '<td class="num">'+Number(num(e['税込'])).toLocaleString('ja-JP')+'</td><td>'+statusPill(e)+'</td><td>'+act+'</td></tr>'+
+      (open ? '<tr class="detrow"><td colspan="6">'+entryDetails(e)+'</td></tr>' : '');
   }).join('');
   $('my-list').innerHTML =
     '<div class="tablewrap" style="border:none;border-radius:0;box-shadow:none"><table>'+
@@ -2234,6 +2307,9 @@ function renderMy(){
             'Use Edit for drafts and entries awaiting review, Fix and resubmit when returned, and Copy and resubmit for withdrawn ones.'))+'</p>';
   var ab = $('btn-my-all');
   if(ab) ab.onclick = function(){ showAllMine = !showAllMine; renderMy(); };
+  Array.prototype.forEach.call($('my-list').querySelectorAll('[data-det]'), function(b){
+    b.onclick = function(){ var k=b.dataset.det; myOpen[k] = !myOpen[k]; renderMy(); };
+  });
 }
 
 /* ==================== チェックする ==================== */
@@ -2277,13 +2353,9 @@ function approveCard(e, waitFor){
         '<b style="font-size:.98rem">'+esc(e['品名'])+'</b>'+need+
         '<span class="num" style="margin-left:auto;font-size:1.05rem;font-weight:600">'+yen(e['税込'])+'</span>'+
       '</div>'+
-      '<div style="color:var(--sub);font-size:.85rem;margin-top:6px">'+
-        esc(e['部門'])+' ／ '+esc(e['項目']||(isEn()?'no account item':'項目未設定'))+' ／ '+esc(e['購入先']||(isEn()?'no vendor':'購入先未記入'))+' ／ '+esc(e['支払方法']||'')+
-        (isEn()?'  —  entered by ':'　—　記入 ')+esc(e['記入者'])+'（'+md(e['記入日時'])+'）</div>'+
-      '<div style="color:var(--sub);font-size:.85rem;margin-top:4px">'+(isEn()?'Purpose: ':'理由：')+esc(e['購入理由'])+'</div>'+
+      entryDetails(e)+
       (waitFor ? '<div style="color:var(--sub);font-size:.85rem;margin-top:4px">'+esc(T('チェックする人：','Approver: ')+waitFor)+'</div>' : '')+
       (miss.length ? '<div style="margin-top:8px"><span class="pill p-warn">'+esc(evNames(miss))+(isEn()?' still missing':'がまだ')+'</span></div>' : '')+
-      (e['証憑フォルダ'] ? '<div class="filelist"><a href="'+esc(e['証憑フォルダ'])+'" target="_blank" rel="noopener">証憑フォルダを開く</a></div>' : '')+
       (blank.length ? '<div style="margin-top:8px"><span class="pill p-bad">'+esc(blank.join(isEn()?', ':'・'))+
         esc(T(' が空です。差し戻して、記入した人に入れてもらってください。',' is empty. Please send it back so the person can fill it in.'))+'</span></div>' : '')+
       '<div class="actions">'+(blank.length
