@@ -30,7 +30,7 @@ var FALLBACK_ADMINS = ['r.yasukouchi@m2-labo.jp'];
 
 /* この書き込み役の版。中身を変えたら1つ上げ、アプリの GAS_WANT も同じ数にします。
    貼り直し忘れで古い版が動き続けると、アプリが管理者に知らせます（2026-10-27 承認者に記入が届かなかった件）。 */
-var GAS_VERSION = 5;
+var GAS_VERSION = 6;
 
 var SHEETS = {
   '購入': ['id','記入日時','記入者メール','記入者','状態','種別','部門','発注日','項目','品名','購入理由','購入先',
@@ -73,6 +73,7 @@ function doPost(e) {
       case 'newid':  return json({ ok: true, id: reserveId(req.prefix, numberedSheet(req.sheet)) });
       case 'append': return json(doAppend(me, req.sheet, req.row, req.prefix));
       case 'update': return json(doUpdate(me, req.sheet, req.row, req.rowIndex, req.matchId));
+      case 'ocr':    return json(doOcr(email, req.mediaType, req.data));
       default:       return json({ error: '知らない操作です: ' + req.action });
     }
   } catch (err) {
@@ -86,6 +87,95 @@ function doGet() {
 function json(o) {
   return ContentService.createTextOutput(JSON.stringify(o))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ==================== 請求書・レシートの読み取り ====================
+   名波さん 2026-12-08。写真やPDFから、購入先・金額・登録番号などを読んで記入欄の下書きにする。
+   Claude（Anthropic の API）に画像を渡して読ませる。鍵はこのスクリプトの
+   「プロジェクトの設定 → スクリプト プロパティ」に ANTHROPIC_API_KEY という名前で入れる（コードには書かない）。
+   1人1日 OCR_DAILY_LIMIT 回まで。 */
+var OCR_MODEL = 'claude-opus-5-5';
+var OCR_DAILY_LIMIT = 60;
+var OCR_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'];
+var OCR_SCHEMA = {
+  type: 'object',
+  properties: {
+    doc_type:        { type: 'string', enum: ['請求書', '領収書', '見積書', '納品書', '発注書', 'その他'] },
+    vendor:          { type: 'string' },
+    registration_no: { type: 'string' },
+    total_incl_tax:  { type: 'number' },
+    total_excl_tax:  { type: 'number' },
+    issue_date:      { type: 'string' },
+    due_date:        { type: 'string' },
+    item_summary:    { type: 'string' },
+    currency:        { type: 'string' }
+  },
+  required: ['doc_type', 'vendor', 'registration_no', 'total_incl_tax', 'total_excl_tax',
+             'issue_date', 'due_date', 'item_summary', 'currency'],
+  additionalProperties: false
+};
+var OCR_PROMPT = [
+  'この書類（請求書・領収書・レシート・見積書など）から、経費の記入に使う項目を読み取ってください。',
+  '書類に書かれていることだけを入れ、推測で埋めないでください。読めない・書かれていない欄は、文字なら空文字、金額なら0にします。',
+  '- doc_type: 書類の種類。レシートは「領収書」。',
+  '- vendor: 書類を発行した会社名・店名（宛先ではなく発行元）。',
+  '- registration_no: 適格請求書発行事業者の登録番号（T＋13桁）。書かれているとおりに、空白やハイフンは除いて。インドの書類なら発行元のGSTIN。',
+  '- total_incl_tax: 支払う総額（税込の合計）。',
+  '- total_excl_tax: 税抜の合計。書類に書かれているときだけ。',
+  '- issue_date: 発行日・購入日（YYYY-MM-DD）。',
+  '- due_date: 支払期限（YYYY-MM-DD）。',
+  '- item_summary: 何を買ったかを20文字程度で。明細が複数なら主なもの＋「ほか」。',
+  '- currency: 通貨（JPY / INR など）。'
+].join('\n');
+
+function doOcr(email, mediaType, data) {
+  var key = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
+  if (!key) return { error: '読み取りの鍵が書き込み役に入っていません。管理者に伝えてください。', nokey: true };
+  if (OCR_TYPES.indexOf(mediaType) < 0) return { error: '読み取れるのは写真（JPEG・PNG）とPDFです。' };
+  if (!data || data.length > 14 * 1024 * 1024) return { error: 'ファイルが大きすぎます（10MBまで）。' };
+
+  // 1人1日の回数
+  var cache = CacheService.getScriptCache();
+  var ck = 'ocr_' + Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd') + '_' + email;
+  var used = Number(cache.get(ck) || 0);
+  if (used >= OCR_DAILY_LIMIT) return { error: '今日の読み取りの回数（' + OCR_DAILY_LIMIT + '回）を超えました。明日また使えます。' };
+  cache.put(ck, String(used + 1), 21600);
+
+  var block = mediaType === 'application/pdf'
+    ? { type: 'document', source: { type: 'base64', media_type: mediaType, data: data } }
+    : { type: 'image',    source: { type: 'base64', media_type: mediaType, data: data } };
+  var res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: {
+      'x-api-key': key,
+      'anthropic-version': '2026-10-21',
+      'anthropic-beta': 'server-side-fallback-2026-07-01'
+    },
+    payload: JSON.stringify({
+      model: OCR_MODEL,
+      max_tokens: 4000,
+      fallbacks: 'default',
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: OCR_SCHEMA } },
+      messages: [{ role: 'user', content: [block, { type: 'text', text: OCR_PROMPT }] }]
+    }),
+    muteHttpExceptions: true
+  });
+  var code = res.getResponseCode();
+  var body = {};
+  try { body = JSON.parse(res.getContentText()); } catch (e) {}
+  if (code !== 200) {
+    var msg = (body.error && body.error.message) || ('HTTP ' + code);
+    if (code === 401) return { error: '読み取りの鍵が使えません（無効か期限切れ）。管理者に伝えてください。' };
+    if (code === 429 || code === 529) return { error: '読み取りが混み合っています。少し待ってからもう一度押してください。' };
+    return { error: '読み取りに失敗しました：' + msg };
+  }
+  if (body.stop_reason === 'refusal') return { error: 'この書類は読み取れませんでした。手で入れてください。' };
+  if (body.stop_reason === 'max_tokens') return { error: '読み取りが途中で止まりました。もう一度押してください。' };
+  var text = (body.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+  var out;
+  try { out = JSON.parse(text); } catch (e) { return { error: '読み取った結果を解釈できませんでした。もう一度押してください。' }; }
+  return { ok: true, result: out, left: OCR_DAILY_LIMIT - used - 1 };
 }
 
 /* ==================== 誰が呼んでいるか ==================== */

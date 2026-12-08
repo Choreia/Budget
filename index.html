@@ -106,6 +106,10 @@
   .det dd{margin:0; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap}
   .det dd.none{color:var(--muted)}
   tr.detrow td{background:var(--panel); padding-top:0}
+  /* 読み取りで入れた欄。手で直すと消える */
+  input[type=text].ocrfill{border-color:var(--info); background:var(--info-soft); box-shadow:0 0 0 1px var(--info)}
+  #apply .ocrres .hint{color:var(--sub); font-weight:400}
+  .ocrres{font-size:.85rem; line-height:1.7; padding:10px 12px; background:var(--info-soft); border:1px solid var(--line); border-radius:8px}
   tr.detrow .det{margin-top:0; border:none; padding:6px 0 10px}
   input[type=text], input[type=date], textarea, select{
     font-family:inherit; font-size:.9rem; color:var(--ink); background:var(--paper);
@@ -973,10 +977,13 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-08 v57';
+var BUILD = '2026-12-08 v58';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
-var GAS_WANT = 5;
+var GAS_WANT = 6;
+/* 動いている書き込み役の版（ping で分かる）。読み取りは v6 から（古い版ではボタンを出さない）。 */
+var gasVerNum = 0;
+var OCR_GAS = 6;
 var SHEETS = {
   '購入': ['id','記入日時','記入者メール','記入者','状態','種別','部門','発注日','項目','品名','購入理由','購入先',
            'インボイスNo','税抜','GST率','税込','TDS率','TDS額','支払額','HSNコード',
@@ -1495,6 +1502,7 @@ async function boot(){
           '設定タブで書き込み役をつなぎ直してください。');
       }
       gasVer = String(pong.version || 0);
+      gasVerNum = Number(pong.version || 0);
       // 古い書き込み役は振り分けや権限の判断が古いまま動く。気づけるのは管理者だけなので、管理者にだけ出す。
       if((pong.version || 0) < GAS_WANT && (pong.role === 'acc' || isAdmin(me.email))){
         setTimeout(function(){
@@ -1802,16 +1810,21 @@ function addFiles(list, files, defType, existing){
   });
   if(skipped.length) toast(T('すでに入っているので上げません：','Already attached, skipped: ')+skipped.join('、'), true);
 }
-function fileChips(list){
+function fileChips(list, withOcr){
   if(!list.length) return '';
   return list.map(function(f,i){
+    var ocrBtn = withOcr && gasVerNum >= OCR_GAS && canOcr(f.file)
+      ? '<button type="button" class="btn sm" data-ocr="'+i+'" style="padding:0 9px;min-height:0">'+esc(T('読み取る','Read'))+'</button>' : '';
     return '<span style="display:inline-flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--line2);border-radius:7px;padding:3px 4px 3px 8px;font-size:.78rem;margin:0 6px 6px 0">'+
       esc(f.file.name)+
       '<select data-fi="'+i+'" style="width:auto;padding:2px 6px;font-size:.75rem">'+
       EV_TYPES.map(function(t){ return '<option value="'+esc(t)+'"'+(f.type===t?' selected':'')+'>'+esc(tx(t))+'</option>'; }).join('')+
-      '</select><button type="button" class="btn ghost sm" data-fx="'+i+'" style="padding:0 7px;min-height:0" aria-label="'+esc(T('外す','Remove'))+'">✕</button></span>';
+      '</select>'+ocrBtn+'<button type="button" class="btn ghost sm" data-fx="'+i+'" style="padding:0 7px;min-height:0" aria-label="'+esc(T('外す','Remove'))+'">✕</button></span>';
   }).join('') + '<div class="hint">'+esc(T(list.length+'件。さらに足すときは、もう一度ファイルを選んでください。',
-                                            list.length+' file(s). Choose files again to add more.'))+'</div>';
+                                            list.length+' file(s). Choose files again to add more.'))+
+    (withOcr && gasVerNum >= OCR_GAS && list.some(function(f){ return canOcr(f.file); })
+      ? esc(T('　請求書やレシートは「読み取る」で、購入先・金額・登録番号を記入欄に入れられます。',
+              '  For invoices and receipts, press Read to fill in the vendor, amount and registration number.')) : '')+'</div>';
 }
 function wireFileChips(box, list, rerender){
   box.onchange = function(e){
@@ -1819,6 +1832,8 @@ function wireFileChips(box, list, rerender){
     list[Number(s.dataset.fi)].type = s.value;
   };
   box.onclick = function(e){
+    var o = e.target.closest('[data-ocr]');
+    if(o){ ocrFile(Number(o.dataset.ocr), o); return; }
     var b = e.target.closest('[data-fx]'); if(!b) return;
     list.splice(Number(b.dataset.fx), 1); rerender();
   };
@@ -1829,8 +1844,128 @@ function renderFiles(){
     $('f-files').insertAdjacentHTML('afterend', '<div id="filebox" class="filelist" style="margin-top:8px"></div>');
     box = $('filebox');
   }
-  box.innerHTML = fileChips(pendingFiles);
+  box.innerHTML = fileChips(pendingFiles, true);
   wireFileChips(box, pendingFiles, renderFiles);
+}
+
+/* ==================== 請求書・レシートの読み取り ====================
+   名波さん 2026-12-08。選んだ写真やPDFを書き込み役に渡し、Claude に読ませて記入欄の下書きにする。
+   空の欄だけ埋める。すでに入っている欄と違うときは、上書きするかを本人が選ぶ。 */
+function canOcr(file){
+  return /^(image\/(jpeg|png|webp|gif)|application\/pdf)$/.test(file.type) || /\.(jpe?g|png|webp|pdf)$/i.test(file.name);
+}
+function fileB64(file){
+  return new Promise(function(ok, ng){
+    var r = new FileReader();
+    r.onload = function(){ ok(String(r.result).split(',')[1]); };
+    r.onerror = function(){ ng(new Error(T('ファイルを読めませんでした','Could not read the file'))); };
+    r.readAsDataURL(file);
+  });
+}
+/* 写真は長い辺1600pxのJPEGに縮めて送る（スマホの写真は大きく、遅くて高い）。PDFはそのまま。 */
+async function ocrPayload(file){
+  if(file.type==='application/pdf' || /\.pdf$/i.test(file.name)){
+    if(file.size > 10*1024*1024) throw new Error(T('PDFが大きすぎます（10MBまで）','The PDF is too large (max 10 MB)'));
+    return {mediaType:'application/pdf', data: await fileB64(file)};
+  }
+  var url = URL.createObjectURL(file);
+  try{
+    var img = await new Promise(function(ok, ng){
+      var i = new Image();
+      i.onload = function(){ ok(i); };
+      i.onerror = function(){ ng(new Error(T('この形式の写真は読めません。JPEGかPDFにしてください','This image format cannot be read. Please use JPEG or PDF'))); };
+      i.src = url;
+    });
+    var k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+    var c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    return {mediaType:'image/jpeg', data: c.toDataURL('image/jpeg', 0.88).split(',')[1]};
+  } finally { URL.revokeObjectURL(url); }
+}
+var ocrBusy = false;
+async function ocrFile(i, btn){
+  var pf = pendingFiles[i]; if(!pf || ocrBusy) return;
+  if(!viaGas()){ toast(T('読み取りは書き込み役を通すときだけ使えます。','Reading needs the writer (Apps Script).'), true); return; }
+  ocrBusy = true;
+  var label = btn.textContent; btn.disabled = true; btn.textContent = T('読み取り中…','Reading…');
+  var box = ocrBox();
+  box.innerHTML = '<div class="hint">'+esc(T('「'+pf.file.name+'」を読み取っています。10〜20秒ほどかかります。',
+                                            'Reading "'+pf.file.name+'". This takes 10–20 seconds.'))+'</div>';
+  try{
+    var p = await ocrPayload(pf.file);
+    var r = await gas({action:'ocr', mediaType:p.mediaType, data:p.data});
+    applyOcr(r.result || {}, pf, r.left);
+  }catch(e){
+    var m = String(e && e.message || e);
+    if(/知らない操作/.test(m)) m = T('書き込み役が古い版のため、読み取りはまだ使えません。管理者に伝えてください。',
+                                     'The writer is an old version, so reading is not available yet. Please tell the administrator.');
+    box.innerHTML = '<div class="alertbar"><span class="pill p-bad">'+esc(T('読み取れませんでした','Could not read'))+'</span><span>'+esc(m)+'</span></div>';
+  }finally{
+    ocrBusy = false;
+    if(btn.isConnected){ btn.disabled = false; btn.textContent = label; }
+  }
+}
+function ocrBox(){
+  var box = $('ocrbox');
+  if(!box){
+    $('filebox').insertAdjacentHTML('afterend', '<div id="ocrbox" style="margin-top:8px"></div>');
+    box = $('ocrbox');
+  }
+  return box;
+}
+function fmtAmt(v){ return Number(v).toLocaleString(localeOf()==='in' ? 'en-IN' : 'ja-JP'); }
+function applyOcr(r, pf, left){
+  var inr = localeOf()==='in';
+  var want = [];   // [欄のid, 名前, 読み取った値]
+  if(r.vendor) want.push(['f-vendor', tx('購入先'), String(r.vendor).trim()]);
+  if(r.registration_no) want.push(['f-invoice', tx('インボイスNo'), String(r.registration_no).replace(/[\s-]/g,'')]);
+  if(inr){
+    if(num(r.total_excl_tax) > 0) want.push(['f-net', tx('金額（税抜）'), fmtAmt(r.total_excl_tax)]);
+    else if(num(r.total_incl_tax) > 0) want.push(['f-gross', tx('金額（税込）'), fmtAmt(r.total_incl_tax)]);
+  } else {
+    if(num(r.total_incl_tax) > 0) want.push(['f-gross', tx('金額（税込）'), fmtAmt(r.total_incl_tax)]);
+    if(num(r.total_excl_tax) > 0) want.push(['f-net', tx('金額（税抜）'), fmtAmt(r.total_excl_tax)]);
+  }
+  if(r.item_summary) want.push(['f-name', tx('品名'), String(r.item_summary).trim()]);
+  var filled = [], differ = [];
+  want.forEach(function(w){
+    var el = $(w[0]); if(!el) return;
+    var cur = el.value.trim();
+    if(!cur){ el.value = w[2]; el.classList.add('ocrfill'); filled.push(w[1]); }
+    else if(cur.replace(/[,\s]/g,'') !== w[2].replace(/[,\s]/g,'')) differ.push(w);
+  });
+  // 税込だけ読めたときは、税抜を空なら計算で入れる（いつもの入力と同じ動き）
+  if(!inr && $('f-gross').classList.contains('ocrfill') && !num($('f-net').value))
+    $('f-net').value = Math.round(num($('f-gross').value)/(1+TAX)).toLocaleString('ja-JP');
+  if(inr && $('f-net').classList.contains('ocrfill')) recalcIN();
+  if(EV_TYPES.indexOf(r.doc_type) >= 0 && r.doc_type !== pf.type){ pf.type = r.doc_type; renderFiles(); }
+  updateRoute();
+  var info = [];
+  if(r.doc_type) info.push(T('種類：','Type: ')+tx(r.doc_type));
+  if(r.issue_date) info.push(T('発行日：','Issued: ')+r.issue_date);
+  if(r.due_date) info.push(T('支払期限：','Due: ')+r.due_date);
+  if(r.currency && r.currency !== (inr ? 'INR' : 'JPY')) info.push(T('通貨：','Currency: ')+r.currency);
+  var h = '<div class="ocrres"><b>'+esc(T('読み取りました。','Read.'))+'</b> '+
+    esc(filled.length ? T(filled.join('・')+' を入れました。','Filled in: '+filled.join(', ')+'.')
+                      : T('空の欄はありませんでした。','No empty fields to fill.'))+' '+
+    '<b style="color:var(--bad)">'+esc(T('書類と見比べてから出してください。','Please check against the document before submitting.'))+'</b>'+
+    (info.length ? '<div class="hint">'+esc(info.join('　'))+'</div>' : '');
+  if(differ.length){
+    h += '<div style="margin-top:6px">'+esc(T('入っている値と違うもの（変えていません）：','Different from what is entered (not changed):'))+'<ul style="margin:4px 0 6px 1.2em;padding:0">'+
+      differ.map(function(w){ return '<li>'+esc(w[1])+'：'+esc(T('読み取り ','read ')+w[2])+' ／ '+esc(T('いま ','now ')+$(w[0]).value)+'</li>'; }).join('')+
+      '</ul><button type="button" class="btn ghost sm" id="btn-ocr-over">'+esc(T('読み取った値にする','Use the values read'))+'</button></div>';
+  }
+  if(left != null && left <= 10) h += '<div class="hint">'+esc(T('今日はあと'+left+'回読み取れます。','You can read '+left+' more today.'))+'</div>';
+  h += '</div>';
+  var box = ocrBox(); box.innerHTML = h;
+  var ob = $('btn-ocr-over');
+  if(ob) ob.onclick = function(){
+    differ.forEach(function(w){ var el=$(w[0]); el.value = w[2]; el.classList.add('ocrfill'); });
+    if(inr) recalcIN();
+    updateRoute(); ob.parentNode.remove();
+  };
 }
 function guessType(name){
   var n = name.toLowerCase();
@@ -2171,6 +2306,8 @@ function clearForm(){
   ['f-name','f-why','f-net','f-gross','f-vendor','f-accepted','f-order','f-plan','f-deliver','f-invoice','f-hsn']
     .forEach(function(i){ if($(i)) $(i).value=''; });
   pendingFiles=[]; $('f-files').value=''; renderFiles(); form.item=''; form.purpose='';
+  if($('ocrbox')) $('ocrbox').innerHTML = '';
+  Array.prototype.forEach.call(document.querySelectorAll('.ocrfill'), function(el){ el.classList.remove('ocrfill'); });
   chips($('ch-item'),'項目','item'); updateRoute();
   editing = null; editingExisting = null; showEditBanner();
 }
@@ -3803,6 +3940,9 @@ function wire(){
     if(localeOf()==='in'){ recalcIN(); }
     else if(!num($('f-gross').value)) $('f-gross').value = Math.floor(v*(1+TAX)).toLocaleString('ja-JP');
     updateRoute();
+  });
+  ['f-name','f-vendor','f-invoice','f-net','f-gross'].forEach(function(id){
+    $(id).addEventListener('input', function(){ this.classList.remove('ocrfill'); });
   });
   $('f-gross').addEventListener('change', function(){
     var v = num(this.value); if(!v) return;
