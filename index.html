@@ -20,6 +20,7 @@
     --accent:#a0522d; --accent-deep:#7a3d22; --accent-soft:#f3e2d6;
     --ok:#4a7040; --ok-soft:#e6efe2; --warn:#a8842c; --warn-soft:#f5ecd4;
     --bad:#a04034; --bad-soft:#f5ded9; --info:#3d5a80; --info-soft:#e2e9f2;
+    --alert:#e60012;   /* 記入欄の「必須」と注意書き。えんじだと目に入らない（名波さん 12/8「カープくらいの赤」） */
     --shadow:0 1px 2px rgba(44,36,24,.06), 0 6px 18px rgba(44,36,24,.05);
   }
   @media (prefers-color-scheme: dark){
@@ -30,6 +31,7 @@
       --accent:#cd8354; --accent-deep:#e0996a; --accent-soft:#3a2a1e;
       --ok:#8fb583; --ok-soft:#2c3527; --warn:#cfae5e; --warn-soft:#3a3220;
       --bad:#d98a7c; --bad-soft:#3d2823; --info:#8fa9c9; --info-soft:#242e3a;
+      --alert:#ff5c5c;
       --shadow:0 1px 2px rgba(0,0,0,.3), 0 6px 18px rgba(0,0,0,.22);
     }
   }
@@ -40,6 +42,7 @@
     --accent:#cd8354; --accent-deep:#e0996a; --accent-soft:#3a2a1e;
     --ok:#8fb583; --ok-soft:#2c3527; --warn:#cfae5e; --warn-soft:#3a3220;
     --bad:#d98a7c; --bad-soft:#3d2823; --info:#8fa9c9; --info-soft:#242e3a;
+    --alert:#ff5c5c;
     --shadow:0 1px 2px rgba(0,0,0,.3), 0 6px 18px rgba(0,0,0,.22);
   }
   *{box-sizing:border-box}
@@ -95,8 +98,8 @@
   .req{color:var(--bad); font-weight:700; margin-left:4px; font-size:.75rem}
   .hint{font-size:.74rem; color:var(--muted); line-height:1.6}
   /* 記入欄の「必須」と注意書きは赤で大きめに。小さくて気づかれなかった（名波さん 2026-12-08） */
-  #apply .req{font-size:.8rem; background:var(--bad-soft); padding:1px 7px; border-radius:4px; margin-left:6px}
-  #apply .field .hint{font-size:.84rem; color:var(--bad); font-weight:500}
+  #apply .req{font-size:.8rem; color:#fff; background:var(--alert); padding:1px 8px; border-radius:4px; margin-left:6px}
+  #apply .field .hint{font-size:.84rem; color:var(--alert); font-weight:600}
   /* 記入した内容をぜんぶ並べる表（チェックする・出したもの） */
   .det{display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px 20px;
     font-size:.85rem; margin:10px 0 0; padding:12px 14px; background:var(--panel); border:1px solid var(--line); border-radius:8px}
@@ -977,7 +980,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-08 v61';
+var BUILD = '2026-12-08 v62';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 6;
