@@ -91,12 +91,14 @@ function json(o) {
 
 /* ==================== 請求書・レシートの読み取り ====================
    名波さん 2026-12-08。写真やPDFから、購入先・金額・登録番号などを読んで記入欄の下書きにする。
-   Claude（Anthropic の API）に画像を渡して読ませる。鍵はこのスクリプトの
-   「プロジェクトの設定 → スクリプト プロパティ」に ANTHROPIC_API_KEY という名前で入れる（コードには書かない）。
+   Gemini（Google の API）に画像を渡して読ませる（安河内さん 12/8「Geminiで行きたい」）。
+   鍵はこのスクリプトの「プロジェクトの設定 → スクリプト プロパティ」に GEMINI_API_KEY という名前で入れる（コードには書かない）。
+   **必ず課金を有効にしたプロジェクトの鍵にする**（無料枠は送った内容がGoogleの改善に使われる。請求書は送れない）。
+   モデルを変えたいときは、スクリプト プロパティ OCR_MODEL に入れれば貼り直さずに変わる（例 gemini-3.8-flash）。
    1人1日 OCR_DAILY_LIMIT 回まで。 */
-var OCR_MODEL = 'claude-opus-5-5';
+var OCR_MODEL = 'gemini-3.5-flash-lite';
 var OCR_DAILY_LIMIT = 60;
-var OCR_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'];
+var OCR_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 var OCR_SCHEMA = {
   type: 'object',
   properties: {
@@ -128,11 +130,16 @@ var OCR_PROMPT = [
   '- currency: 通貨（JPY / INR など）。'
 ].join('\n');
 
+/* 考える量。flash-lite は MINIMAL が使える。3.8 Flash などは MINIMAL を受け付けないので LOW にする。 */
+function ocrThinking(model) { return /flash-lite/.test(model) ? 'MINIMAL' : 'LOW'; }
+
 function doOcr(email, mediaType, data) {
-  var key = PropertiesService.getScriptProperties().getProperty('ANTHROPIC_API_KEY');
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('GEMINI_API_KEY');
   if (!key) return { error: '読み取りの鍵が書き込み役に入っていません。管理者に伝えてください。', nokey: true };
   if (OCR_TYPES.indexOf(mediaType) < 0) return { error: '読み取れるのは写真（JPEG・PNG）とPDFです。' };
   if (!data || data.length > 14 * 1024 * 1024) return { error: 'ファイルが大きすぎます（10MBまで）。' };
+  var model = props.getProperty('OCR_MODEL') || OCR_MODEL;
 
   // 1人1日の回数
   var cache = CacheService.getScriptCache();
@@ -141,23 +148,21 @@ function doOcr(email, mediaType, data) {
   if (used >= OCR_DAILY_LIMIT) return { error: '今日の読み取りの回数（' + OCR_DAILY_LIMIT + '回）を超えました。明日また使えます。' };
   cache.put(ck, String(used + 1), 21600);
 
-  var block = mediaType === 'application/pdf'
-    ? { type: 'document', source: { type: 'base64', media_type: mediaType, data: data } }
-    : { type: 'image',    source: { type: 'base64', media_type: mediaType, data: data } };
-  var res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+  var res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
     method: 'post',
     contentType: 'application/json',
-    headers: {
-      'x-api-key': key,
-      'anthropic-version': '2026-10-21',
-      'anthropic-beta': 'server-side-fallback-2026-07-01'
-    },
+    headers: { 'x-goog-api-key': key },
     payload: JSON.stringify({
-      model: OCR_MODEL,
-      max_tokens: 4000,
-      fallbacks: 'default',
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: OCR_SCHEMA } },
-      messages: [{ role: 'user', content: [block, { type: 'text', text: OCR_PROMPT }] }]
+      contents: [{ role: 'user', parts: [
+        { inline_data: { mime_type: mediaType, data: data } },
+        { text: OCR_PROMPT }
+      ] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseJsonSchema: OCR_SCHEMA,
+        maxOutputTokens: 4000,
+        thinkingConfig: { thinkingLevel: ocrThinking(model) }
+      }
     }),
     muteHttpExceptions: true
   });
@@ -166,13 +171,16 @@ function doOcr(email, mediaType, data) {
   try { body = JSON.parse(res.getContentText()); } catch (e) {}
   if (code !== 200) {
     var msg = (body.error && body.error.message) || ('HTTP ' + code);
-    if (code === 401) return { error: '読み取りの鍵が使えません（無効か期限切れ）。管理者に伝えてください。' };
-    if (code === 429 || code === 529) return { error: '読み取りが混み合っています。少し待ってからもう一度押してください。' };
+    if (code === 401 || code === 403 || /API key/i.test(msg)) return { error: '読み取りの鍵が使えません（無効か権限なし）。管理者に伝えてください。' };
+    if (code === 429 || code === 503) return { error: '読み取りが混み合っています。少し待ってからもう一度押してください。' };
     return { error: '読み取りに失敗しました：' + msg };
   }
-  if (body.stop_reason === 'refusal') return { error: 'この書類は読み取れませんでした。手で入れてください。' };
-  if (body.stop_reason === 'max_tokens') return { error: '読み取りが途中で止まりました。もう一度押してください。' };
-  var text = (body.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
+  if (body.promptFeedback && body.promptFeedback.blockReason) return { error: 'この書類は読み取れませんでした。手で入れてください。' };
+  var cand = (body.candidates || [])[0] || {};
+  if (cand.finishReason === 'MAX_TOKENS') return { error: '読み取りが途中で止まりました。もう一度押してください。' };
+  if (cand.finishReason && cand.finishReason !== 'STOP') return { error: 'この書類は読み取れませんでした（' + cand.finishReason + '）。手で入れてください。' };
+  var text = ((cand.content || {}).parts || []).filter(function (p) { return p.text && !p.thought; })
+    .map(function (p) { return p.text; }).join('');
   var out;
   try { out = JSON.parse(text); } catch (e) { return { error: '読み取った結果を解釈できませんでした。もう一度押してください。' }; }
   return { ok: true, result: out, left: OCR_DAILY_LIMIT - used - 1 };

@@ -977,7 +977,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-08 v58';
+var BUILD = '2026-12-08 v59';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 6;
@@ -1849,7 +1849,7 @@ function renderFiles(){
 }
 
 /* ==================== 請求書・レシートの読み取り ====================
-   名波さん 2026-12-08。選んだ写真やPDFを書き込み役に渡し、Claude に読ませて記入欄の下書きにする。
+   名波さん 2026-12-08。選んだ写真やPDFを書き込み役に渡し、Gemini に読ませて記入欄の下書きにする。
    空の欄だけ埋める。すでに入っている欄と違うときは、上書きするかを本人が選ぶ。 */
 function canOcr(file){
   return /^(image\/(jpeg|png|webp|gif)|application\/pdf)$/.test(file.type) || /\.(jpe?g|png|webp|pdf)$/i.test(file.name);

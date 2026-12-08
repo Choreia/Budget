@@ -4,7 +4,7 @@
    POST /           … 本物の doPost に渡す（アプリからの呼び出し）
    POST /__reset    … 中身を空にする。本文が JSON なら { シート名: [[見出し], [行]...] } で入れる
    GET  /__dump     … いまの中身を JSON で返す
-   POST /__props    … スクリプト プロパティを足す（例 {"ANTHROPIC_API_KEY":"x"}）。OCR_REAL_KEY を渡すと読み取りは本物の API へ */
+   POST /__props    … スクリプト プロパティを足す（例 {"GEMINI_API_KEY":"x"}）。OCR_REAL_KEY を渡すと読み取りは本物の API へ */
 const fs = require('fs'), path = require('path'), http = require('http'), vm = require('vm'), crypto = require('crypto');
 
 let BOOK = {};           // シート名 → 2次元配列（文字列）
@@ -43,21 +43,23 @@ const ctx = {
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in PROPS ? PROPS[k] : null), setProperty: (k, v) => { PROPS[k] = String(v); }, deleteProperty: k => { delete PROPS[k]; }, getKeys: () => Object.keys(PROPS) }) },
   CacheService: { getScriptCache: () => ({ get: k => CACHE[k] || null, put: (k, v) => { CACHE[k] = v; } }) },
   UrlFetchApp: { fetch(url, opt){
-    // 請求書の読み取り（Claude）。OCR_REAL_KEY があれば本物に投げる（curl で同期）。なければ決まった答えを返す
-    if (String(url).indexOf('https://api.anthropic.com/') === 0) {
-      OCR_CALLS.push(JSON.parse(opt.payload));
+    // 請求書の読み取り（Gemini）。OCR_REAL_KEY があれば本物に投げる（curl で同期）。なければ決まった答えを返す
+    if (String(url).indexOf('https://generativelanguage.googleapis.com/') === 0) {
+      const pl = JSON.parse(opt.payload);
+      OCR_CALLS.push({ model: String(url).split('/models/')[1].split(':')[0],
+                       thinking: pl.generationConfig.thinkingConfig.thinkingLevel,
+                       media: pl.contents[0].parts[0].inline_data.mime_type });
       if (process.env.OCR_REAL_KEY) {
-        const h = Object.assign({}, opt.headers, { 'x-api-key': process.env.OCR_REAL_KEY, 'content-type': 'application/json' });
-        const args = ['-s', '-w', '\n%{http_code}', '-X', 'POST', url, '--data-binary', '@-'];
-        Object.keys(h).forEach(k => args.push('-H', k + ': ' + h[k]));
+        const args = ['-s', '-w', '\n%{http_code}', '-X', 'POST', url, '--data-binary', '@-',
+                      '-H', 'content-type: application/json', '-H', 'x-goog-api-key: ' + process.env.OCR_REAL_KEY];
         const out = require('child_process').execFileSync('curl', args, { input: opt.payload, maxBuffer: 64 << 20 }).toString();
         const i = out.lastIndexOf('\n');
         return { getResponseCode: () => Number(out.slice(i + 1)), getContentText: () => out.slice(0, i) };
       }
       const r = { doc_type: '領収書', vendor: 'サンプル電機 浜松店', registration_no: 'T1234567890123', total_incl_tax: 4378,
                   total_excl_tax: 3980, issue_date: '2026-12-05', due_date: '', item_summary: 'USBケーブル ほか', currency: 'JPY' };
-      return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ stop_reason: 'end_turn',
-               content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: JSON.stringify(r) }] }) };
+      return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ candidates: [{ finishReason: 'STOP',
+               content: { role: 'model', parts: [{ text: '…', thought: true }, { text: JSON.stringify(r) }] } }] }) };
     }
     const tok = String(((opt || {}).headers || {}).Authorization || '').replace(/^Bearer\s+/, '');
     const email = tok.indexOf('demo:') === 0 ? tok.slice(5) : '';
@@ -91,7 +93,7 @@ http.createServer((req, res) => {
     try {
       if(req.url.startsWith('/__reset')){ BOOK = body ? JSON.parse(body) : {}; PROPS = {}; CACHE = {}; MAILS = []; return send(200, { ok: true }); }
       if(req.url.startsWith('/__props')){ Object.assign(PROPS, JSON.parse(body || '{}')); return send(200, { ok: true }); }   // スクリプト プロパティを足す（読み取りの鍵など）
-      if(req.url.startsWith('/__dump'))  return send(200, { book: BOOK, props: PROPS, mails: MAILS, ocr: OCR_CALLS.map(c => ({ model: c.model, effort: c.output_config && c.output_config.effort, kind: c.messages[0].content[0].type, media: c.messages[0].content[0].source.media_type })) });
+      if(req.url.startsWith('/__dump'))  return send(200, { book: BOOK, props: PROPS, mails: MAILS, ocr: OCR_CALLS });
       if(req.method === 'POST'){ const out = ctx.doPost({ postData: { contents: body } }); return send(200, out.content); }
       return send(200, ctx.doGet().content);
     } catch(e){ return send(500, { error: String(e && e.stack || e) }); }

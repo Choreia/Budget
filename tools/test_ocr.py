@@ -1,7 +1,7 @@
 """v58 の通し試験：請求書・レシートの読み取り（名波さん 2026-12-08）。
-gas-mock は Anthropic の API を呼ばずに決まった答えを返す（OCR_REAL_KEY を渡したときだけ本物へ）。
+gas-mock は Gemini の API を呼ばずに決まった答えを返す（OCR_REAL_KEY を渡したときだけ本物へ）。
 見るもの：書き込み役が古い版ならボタンが出ない／鍵が無ければそう言う／空の欄だけ埋まり、違う値は上書きを選べる／
-写真は JPEG に縮めて image で、PDF は document で送る。gas-mock はこの試験が自分で起動・停止する（8787 番を空けておくこと）。"""
+写真は JPEG に縮めて、PDF はそのまま送る。flash-lite は考える量 MINIMAL。gas-mock はこの試験が自分で起動・停止する（8787 番を空けておくこと）。"""
 import os, subprocess, sys, time
 sys.path.insert(0, '/data/m2labo/choreia-budget/tools')
 from playwright.sync_api import sync_playwright
@@ -45,7 +45,7 @@ with sync_playwright() as pw:
         print('今の書き込み役     : 読み取るボタン', pg.locator('[data-ocr]').count(), '個')
         pg.locator('[data-ocr]').first.click(); pg.locator('#ocrbox .alertbar').wait_for(timeout=15000)
         print('鍵なし             :', pg.locator('#ocrbox').inner_text().replace('\n', ' '))
-        R.gas_local('/__props', {'ANTHROPIC_API_KEY': 'x'})
+        R.gas_local('/__props', {'GEMINI_API_KEY': 'x'})
         pg.fill('#f-vendor', 'ちがう店')
         pg.locator('[data-ocr]').first.click(); pg.locator('#ocrbox .ocrres').wait_for(timeout=15000)
         print('鍵あり・埋めた欄   :', {k: pg.input_value(k) for k in ('#f-name', '#f-invoice', '#f-gross', '#f-net')})
