@@ -977,7 +977,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-08 v59';
+var BUILD = '2026-12-08 v60';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 6;
@@ -1891,8 +1891,8 @@ async function ocrFile(i, btn){
   ocrBusy = true;
   var label = btn.textContent; btn.disabled = true; btn.textContent = T('読み取り中…','Reading…');
   var box = ocrBox();
-  box.innerHTML = '<div class="hint">'+esc(T('「'+pf.file.name+'」を読み取っています。10〜20秒ほどかかります。',
-                                            'Reading "'+pf.file.name+'". This takes 10–20 seconds.'))+'</div>';
+  box.innerHTML = '<div class="hint">'+esc(T('「'+pf.file.name+'」を読み取っています。数秒かかります。',
+                                            'Reading "'+pf.file.name+'". This takes a few seconds.'))+'</div>';
   try{
     var p = await ocrPayload(pf.file);
     var r = await gas({action:'ocr', mediaType:p.mediaType, data:p.data});
