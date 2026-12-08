@@ -44,6 +44,16 @@ const ctx = {
   CacheService: { getScriptCache: () => ({ get: k => CACHE[k] || null, put: (k, v) => { CACHE[k] = v; } }) },
   UrlFetchApp: { fetch(url, opt){
     // 請求書の読み取り（Gemini）。OCR_REAL_KEY があれば本物に投げる（curl で同期）。なければ決まった答えを返す
+    if (String(url).indexOf('https://generativelanguage.googleapis.com/') === 0 && !(opt || {}).payload) {
+      // 鍵の確認（モデルを1つ引く）。偽物では鍵 'bad' を弾き、gemini-nope は無いモデル
+      if (process.env.OCR_REAL_KEY) {
+        const out = require('child_process').execFileSync('curl', ['-s', '-o', '/dev/null', '-w', '%{http_code}', url,
+          '-H', 'x-goog-api-key: ' + process.env.OCR_REAL_KEY]).toString();
+        return { getResponseCode: () => Number(out), getContentText: () => '{}' };
+      }
+      const code = opt.headers['x-goog-api-key'] === 'bad' ? 400 : /gemini-nope/.test(url) ? 404 : 200;
+      return { getResponseCode: () => code, getContentText: () => '{}' };
+    }
     if (String(url).indexOf('https://generativelanguage.googleapis.com/') === 0) {
       const pl = JSON.parse(opt.payload);
       OCR_CALLS.push({ model: String(url).split('/models/')[1].split(':')[0],

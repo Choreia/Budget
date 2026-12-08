@@ -977,12 +977,14 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-08 v60';
+var BUILD = '2026-12-08 v61';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 6;
 /* 動いている書き込み役の版（ping で分かる）。読み取りは v6 から（古い版ではボタンを出さない）。 */
 var gasVerNum = 0;
+/* 読み取りの状態（ping で分かる）。ready=鍵が入っている。last4=鍵の末尾（経理だけ）。 */
+var gasOcr = {};
 var OCR_GAS = 6;
 var SHEETS = {
   '購入': ['id','記入日時','記入者メール','記入者','状態','種別','部門','発注日','項目','品名','購入理由','購入先',
@@ -1503,6 +1505,7 @@ async function boot(){
       }
       gasVer = String(pong.version || 0);
       gasVerNum = Number(pong.version || 0);
+      gasOcr = pong.ocr || {};
       // 古い書き込み役は振り分けや権限の判断が古いまま動く。気づけるのは管理者だけなので、管理者にだけ出す。
       if((pong.version || 0) < GAS_WANT && (pong.role === 'acc' || isAdmin(me.email))){
         setTimeout(function(){
@@ -1813,7 +1816,7 @@ function addFiles(list, files, defType, existing){
 function fileChips(list, withOcr){
   if(!list.length) return '';
   return list.map(function(f,i){
-    var ocrBtn = withOcr && gasVerNum >= OCR_GAS && canOcr(f.file)
+    var ocrBtn = withOcr && ocrReady() && canOcr(f.file)
       ? '<button type="button" class="btn sm" data-ocr="'+i+'" style="padding:0 9px;min-height:0">'+esc(T('読み取る','Read'))+'</button>' : '';
     return '<span style="display:inline-flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--line2);border-radius:7px;padding:3px 4px 3px 8px;font-size:.78rem;margin:0 6px 6px 0">'+
       esc(f.file.name)+
@@ -1822,7 +1825,7 @@ function fileChips(list, withOcr){
       '</select>'+ocrBtn+'<button type="button" class="btn ghost sm" data-fx="'+i+'" style="padding:0 7px;min-height:0" aria-label="'+esc(T('外す','Remove'))+'">✕</button></span>';
   }).join('') + '<div class="hint">'+esc(T(list.length+'件。さらに足すときは、もう一度ファイルを選んでください。',
                                             list.length+' file(s). Choose files again to add more.'))+
-    (withOcr && gasVerNum >= OCR_GAS && list.some(function(f){ return canOcr(f.file); })
+    (withOcr && ocrReady() && list.some(function(f){ return canOcr(f.file); })
       ? esc(T('　請求書やレシートは「読み取る」で、購入先・金額・登録番号を記入欄に入れられます。',
               '  For invoices and receipts, press Read to fill in the vendor, amount and registration number.')) : '')+'</div>';
 }
@@ -1851,6 +1854,7 @@ function renderFiles(){
 /* ==================== 請求書・レシートの読み取り ====================
    名波さん 2026-12-08。選んだ写真やPDFを書き込み役に渡し、Gemini に読ませて記入欄の下書きにする。
    空の欄だけ埋める。すでに入っている欄と違うときは、上書きするかを本人が選ぶ。 */
+function ocrReady(){ return viaGas() && gasVerNum >= OCR_GAS && !!gasOcr.ready; }
 function canOcr(file){
   return /^(image\/(jpeg|png|webp|gif)|application\/pdf)$/.test(file.type) || /\.(jpe?g|png|webp|pdf)$/i.test(file.name);
 }
@@ -3476,6 +3480,49 @@ function gasBox(){
       (on ? '<button class="btn ghost sm" id="btn-gas-off">'+(en?'Disconnect':'やめる')+'</button>' : '')+'</div></div>';
 }
 
+/* 請求書の読み取りの鍵（Gemini）。経理が設定画面から入れる。鍵は書き込み役のスクリプト プロパティにだけ置き、
+   設定ファイル（全員が読める）には置かない。ほかの Choreia と違うのはそこ。 */
+function ocrKeyBox(){
+  if(!viaGas() || gasVerNum < OCR_GAS) return '';
+  var st = gasOcr.ready
+    ? '<span class="pill p-ok">'+esc(T('使えます','Ready'))+'</span> '+esc(T('鍵 …','Key …')+(gasOcr.last4||'')+T('　モデル ','  Model ')+(gasOcr.model||''))
+    : '<span class="pill p-warn">'+esc(T('鍵がありません','No key'))+'</span>';
+  return '<div style="margin-top:22px; padding-top:18px; border-top:1px solid var(--line)">'+
+    '<b style="font-family:\'Zen Kaku Gothic New\',sans-serif;font-size:.9rem">'+esc(T('請求書・レシートの読み取り（Gemini）','Invoice and receipt reading (Gemini)'))+'</b> '+st+
+    '<p style="margin:6px 0 12px;color:var(--sub);font-size:.84rem">'+esc(T(
+      '鍵を入れると、記入画面の証憑に「読み取る」ボタンが出ます。鍵は書き込み役だけが持ち、ほかの人には見えません。'+
+      '課金を有効にしたプロジェクトの鍵にしてください（無料枠は送った内容がGoogleの改善に使われます）。',
+      'With a key, a Read button appears next to evidence files. Only the writer service holds the key; nobody else can see it. '+
+      'Use a key from a project with billing enabled (on the free tier, content is used to improve Google products).'))+'</p>'+
+    '<div class="toolbar"><input type="password" id="ocr-key" placeholder="'+esc(T('Gemini の APIキー','Gemini API key'))+'" autocomplete="off" style="min-width:260px">'+
+      '<input type="text" id="ocr-model" placeholder="'+esc(gasOcr.model||'gemini-3.5-flash-lite')+'" style="width:200px" title="'+esc(T('変えるときだけ','Only to change it'))+'">'+
+      '<button class="btn sm" id="btn-ocr-key">'+esc(T('保存','Save'))+'</button>'+
+      (gasOcr.ready ? '<button class="btn ghost sm" id="btn-ocr-key-off">'+esc(T('鍵を消す','Remove key'))+'</button>' : '')+'</div></div>';
+}
+function wireOcrKeyBox(){
+  var b = $('btn-ocr-key');
+  if(b) b.onclick = async function(){
+    var key = $('ocr-key').value.trim(), model = $('ocr-model').value.trim();
+    if(!key && !model){ toast(T('鍵かモデルを入れてください','Enter a key or a model'), true); return; }
+    this.disabled = true; this.textContent = T('確かめています…','Checking…');
+    try{
+      var r = await gas({action:'ocrkey', key:key, model:model});
+      gasOcr = r.ocr || gasOcr;
+      toast(T('読み取りの設定を保存しました','Saved'));
+      renderAll();
+    }catch(e){
+      toast(T('保存できませんでした：','Could not save: ')+e.message, true);
+      this.disabled = false; this.textContent = T('保存','Save');
+    }
+  };
+  var o = $('btn-ocr-key-off');
+  if(o) o.onclick = async function(){
+    if(!confirm(T('読み取りの鍵を消します。「読み取る」ボタンが出なくなります。よろしいですか。','Remove the key? The Read button will disappear.'))) return;
+    try{ var r = await gas({action:'ocrkey', key:'', model:''}); gasOcr = r.ocr || {}; toast(T('鍵を消しました','Key removed')); renderAll(); }
+    catch(e){ toast(e.message, true); }
+  };
+}
+
 function wireGasBox(){
   var b = $('btn-gas-save');
   if(b) b.onclick = async function(){
@@ -3564,7 +3611,7 @@ function renderSettings(){
         (incomeFolder() ? '<a href="https://drive.google.com/drive/folders/'+esc(incomeFolder())+'" target="_blank" rel="noopener">開く</a>' : '')+'</div>'+
         '<div class="hint">入金予定を足すときの請求書がここに入ります。入金予定を足す人（承認者・経理）に、このフォルダを「編集者」で共有しておいてください。</div></div>'
       : '')+
-    (isAdmin(me.email) ? gasBox() : '');
+    (isAdmin(me.email) ? gasBox() + ocrKeyBox() : '');
   var ipf = $('btn-inc-prefix');
   if(ipf) ipf.onclick = async function(){
     var v = String($('inc-prefix').value||'').trim().toUpperCase();
@@ -3639,6 +3686,7 @@ function renderSettings(){
     }
   };
   wireGasBox();
+  wireOcrKeyBox();
 
   $('users-box').innerHTML =
     (!hasAcc ? '<div class="err">経理ロールの人がまだいません。いまは誰でもロールを変えられます。'+

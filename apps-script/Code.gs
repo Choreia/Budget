@@ -67,13 +67,14 @@ function doPost(e) {
     var me = lookupPerson(email);
     switch (req.action) {
       case 'ping':   return json({ ok: true, version: GAS_VERSION, email: email, role: me.role, depts: me.depts,
-                                  spreadsheetId: book().getId(), spreadsheetName: book().getName() });
+                                  spreadsheetId: book().getId(), spreadsheetName: book().getName(), ocr: ocrStatus(me) });
       case 'ensure': return json(doEnsure(me));
       case 'read':   return json(doRead(me, req.sheets));
       case 'newid':  return json({ ok: true, id: reserveId(req.prefix, numberedSheet(req.sheet)) });
       case 'append': return json(doAppend(me, req.sheet, req.row, req.prefix));
       case 'update': return json(doUpdate(me, req.sheet, req.row, req.rowIndex, req.matchId));
       case 'ocr':    return json(doOcr(email, req.mediaType, req.data));
+      case 'ocrkey': return json(doOcrKey(me, req.key, req.model));
       default:       return json({ error: '知らない操作です: ' + req.action });
     }
   } catch (err) {
@@ -92,7 +93,8 @@ function json(o) {
 /* ==================== 請求書・レシートの読み取り ====================
    名波さん 2026-12-08。写真やPDFから、購入先・金額・登録番号などを読んで記入欄の下書きにする。
    Gemini（Google の API）に画像を渡して読ませる（安河内さん 12/8「Geminiで行きたい」）。
-   鍵はこのスクリプトの「プロジェクトの設定 → スクリプト プロパティ」に GEMINI_API_KEY という名前で入れる（コードには書かない）。
+   鍵はアプリの設定画面（経理だけ）から入れる。このスクリプトの「スクリプト プロパティ」の GEMINI_API_KEY に入る（コードには書かない）。
+   ほかの Choreia は鍵を設定ファイルに置いてブラウザから直接呼ぶが、それだと全員が鍵を読めてしまう。ここでは書き込み役だけが持つ。
    **必ず課金を有効にしたプロジェクトの鍵にする**（無料枠は送った内容がGoogleの改善に使われる。請求書は送れない）。
    モデルを変えたいときは、スクリプト プロパティ OCR_MODEL に入れれば貼り直さずに変わる（例 gemini-3.8-flash）。
    1人1日 OCR_DAILY_LIMIT 回まで。 */
@@ -132,6 +134,37 @@ var OCR_PROMPT = [
 
 /* 考える量。flash-lite は MINIMAL が使える。3.8 Flash などは MINIMAL を受け付けないので LOW にする。 */
 function ocrThinking(model) { return /flash-lite/.test(model) ? 'MINIMAL' : 'LOW'; }
+
+/* 読み取りが使えるか。鍵の末尾4文字は経理にだけ返す（鍵そのものは誰にも返さない）。 */
+function ocrStatus(me) {
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('GEMINI_API_KEY') || '';
+  var o = { ready: !!key, model: props.getProperty('OCR_MODEL') || OCR_MODEL };
+  if (me.role === 'acc' && key) o.last4 = key.slice(-4);
+  return o;
+}
+/* 経理が設定画面から鍵とモデルを入れる。入れる前に Gemini に問い合わせて、使える鍵か確かめる。空なら消す。 */
+function doOcrKey(me, key, model) {
+  if (me.role !== 'acc') return { error: '読み取りの鍵を変えられるのは経理だけです。' };
+  var props = PropertiesService.getScriptProperties();
+  key = String(key || '').trim();
+  model = String(model || '').trim();
+  if (model && !/^gemini-[a-z0-9.\-]+$/.test(model)) return { error: 'モデル名は gemini- で始まる名前にしてください。' };
+  var useModel = model || props.getProperty('OCR_MODEL') || OCR_MODEL;
+  if (key) {
+    var res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' + useModel,
+      { headers: { 'x-goog-api-key': key }, muteHttpExceptions: true });
+    var code = res.getResponseCode();
+    if (code === 404) return { error: 'モデル ' + useModel + ' が見つかりません。名前を確かめてください。' };
+    if (code !== 200) return { error: 'この鍵では Gemini を使えません（' + code + '）。鍵を確かめてください。' };
+    props.setProperty('GEMINI_API_KEY', key);
+  } else if (key === '' && !model) {
+    props.deleteProperty('GEMINI_API_KEY');
+  }
+  if (model) props.setProperty('OCR_MODEL', model);
+  logIt(me, '読み取りの設定', 'Gemini', '', (key ? '鍵 …' + key.slice(-4) : (model ? '' : '鍵を消す')) + (model ? ' モデル ' + model : ''));
+  return { ok: true, ocr: ocrStatus(me) };
+}
 
 function doOcr(email, mediaType, data) {
   var props = PropertiesService.getScriptProperties();
