@@ -980,7 +980,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-08 v62';
+var BUILD = '2026-12-17 v63';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 6;
@@ -2154,6 +2154,7 @@ function updateRoute(){
   var need = evNeeded({'支払方法':$('f-pay').value, '税込':g, '事業':$('f-project').value});
   $('hint-evidence').textContent = need.length ? (tx('この条件だと ') + need.map(tx).join(isEn()?', ':'・') + tx(' が要ります。あとから足せます。')) : tx('見積書・請求書など。あとから足せます。');
 }
+var submitting = false;
 async function submitEntry(asDraft){
   var err = [];
   var name = $('f-name').value.trim(), why = $('f-why').value.trim();
@@ -2172,8 +2173,12 @@ async function submitEntry(asDraft){
     return;
   }
   $('form-err').innerHTML='';
+  // 保存中は両方のボタンを止める。片方だけ止めると、もう片方を押して同じ記入が2件できる（安河内さん 2026-12-17 B0211/B0212）
+  if(submitting) return;
+  submitting = true;
   var btn = asDraft ? $('btn-draft') : $('btn-submit');
-  btn.disabled = true; btn.textContent = tx('保存中…');
+  var other = asDraft ? $('btn-submit') : $('btn-draft');
+  btn.disabled = true; other.disabled = true; btn.textContent = tx('保存中…');
   try{
     if(!gross) gross = Math.floor(net*(1+TAX));
     if(!net) net = Math.round(gross/(1+TAX));
@@ -2275,7 +2280,8 @@ async function submitEntry(asDraft){
       }, function(e){ toast(e.message, true); });
     };
   }finally{
-    btn.disabled=false; btn.textContent = asDraft ? tx('下書きで保存') : tx('チェックに出す');
+    submitting = false;
+    btn.disabled=false; other.disabled=false; btn.textContent = asDraft ? tx('下書きで保存') : tx('チェックに出す');
   }
 }
 var bgChain = Promise.resolve();
