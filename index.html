@@ -883,6 +883,9 @@ Object.assign(EN, {
   '請求書か領収書は必ず要ります':'An invoice or a receipt is always required',
   '見積書・発注書・納品書・振込証憑も、あれば全部入れる':
     'Also store the quotation, purchase order, delivery note and payment proof if they exist',
+  '領収書を出さない店':'Shops that issue no receipt',
+  '登録番号（T＋13桁）の入った納品書を「納品書」で入れ、インボイスNoを書けば請求書の代わりになる。カード払いはカードの利用明細を「振込証憑」で足す':
+    'A delivery note carrying the registration number (T + 13 digits) counts as the invoice: upload it as Delivery Note and fill in the Invoice No. For card payments, add the card statement as Payment Proof',
   '項目・税込金額・支払方法・証憑・インボイスNo':'Account item, amount incl. tax, payment method, evidence, GSTIN',
   'これが無いと経理が仕訳を起こせません':'Accounting cannot post the journal entry without this',
   '納品済のはずですが日付が入っていません':'It should have arrived but no date is recorded',
@@ -2079,9 +2082,16 @@ function projectEvidence(p){
 function evNeeded(e){
   return projectEvidence(e['事業']).slice();
 }
-/* 請求書か領収書、どちらか1枚は要る */
+/* 登録番号（T＋13桁）。インドの GSTIN は対象外。 */
+function isJpInvoiceNo(v){ return /^T\d{13}$/.test(String(v==null?'':v).replace(/[\s\-ー－]/g,'').toUpperCase()); }
+/* 登録番号の入った納品書は、それ自体が適格請求書。領収書を出さない店（はざいや等。カード払いは
+   「カード会社の利用明細＋納品書」で保存する決まり）でも、これで請求書の代わりになる。 */
+function deliveryNoteAsInvoice(e){
+  return String(e['納品書']||'').toUpperCase()==='TRUE' && isJpInvoiceNo(e['インボイスNo']);
+}
+/* 請求書か領収書、どちらか1枚は要る（登録番号の入った納品書でもよい） */
 function hasEither(e){
-  return EV_EITHER.some(function(t){ return String(e[t]||'').toUpperCase()==='TRUE'; });
+  return EV_EITHER.some(function(t){ return String(e[t]||'').toUpperCase()==='TRUE'; }) || deliveryNoteAsInvoice(e);
 }
 function evMissing(e){
   var miss = evNeeded(e).filter(function(t){ return String(e[t]||'').toUpperCase()!=='TRUE'; });
@@ -2390,7 +2400,7 @@ function statusPill(e){
   if(s===ST.WD) return '<span class="pill p-mute">'+tx('取り下げ')+'</span>';
   if(s===ST.PAID) return '<span class="pill p-ok">'+tx('支払済')+' '+md(e['支払日'])+'</span>';
   if(s===ST.OK){
-    if(String(e['種別']).indexOf('立替')===0 && String(e['領収書']).toUpperCase()!=='TRUE')
+    if(String(e['種別']).indexOf('立替')===0 && !hasEither(e))
       return '<span class="pill p-info">'+tx('領収書待ち')+'</span>';
     if(String(e['種別']).indexOf('立替')===0) return '<span class="pill p-info">'+tx('承認済（精算はMFで）')+'</span>';
     return '<span class="pill p-info">'+tx('支払待ち')+(e['支払日']?' '+md(e['支払日']):'')+'</span>';
@@ -3056,8 +3066,8 @@ function findGaps(){
         why:(e['事業'] && projectEvidence(e['事業']).length
               ? (isEn() ? (e['事業']+' requires '+evNames(projectEvidence(e['事業'])))
                         : (e['事業']+'は'+projectEvidence(e['事業']).join('・')+'が要ります'))
-              : (isEn() ? 'An invoice or a receipt is always required'
-                        : '請求書か領収書は必ず要ります'))+
+              : (isEn() ? 'An invoice or a receipt is always required (if the shop issues none, a delivery note with the registration number and the Invoice No. will do)'
+                        : '請求書か領収書は必ず要ります（領収書を出さない店なら、登録番号の入った納品書＋インボイスNoで代えられます）'))+
             (isEn()?' (due ':'（提出期限 ')+limit+(late>0 ? (isEn()?', ':'／')+(isEn() ? (days(late)+' late') : (late+'日すぎています')) : '')+(isEn()?')':'）'),
         who:e['記入者'], days:Math.max(late, daysAgo(e['更新日時']||e['記入日時'])), row:e._row, sheet:'購入'});
     }
@@ -3185,6 +3195,7 @@ function renderGaps(){
   var pe = (orgConfig && orgConfig.projectEvidence) || {};
   var rules = [['すべて','請求書 か 領収書 のどちらか（必ず要る）'],
                ['あるもの','見積書・発注書・納品書・振込証憑も、あれば全部入れる'],
+               ['領収書を出さない店','登録番号（T＋13桁）の入った納品書を「納品書」で入れ、インボイスNoを書けば請求書の代わりになる。カード払いはカードの利用明細を「振込証憑」で足す'],
                ['仕訳に要るもの','項目・税込金額・支払方法・証憑・インボイスNo']];
   Object.keys(pe).forEach(function(k){ rules.push([k+'（事業）', pe[k].join('・')]); });
   var deadlines = isEn()
@@ -3276,6 +3287,9 @@ function evModal(row){
       '<div id="m-files" class="filelist" style="margin-top:8px"></div>'+
       '<div id="m-existing"></div>'+
       '<div class="hint">'+esc(T('いくつでも足せます。ファイルごとに種類を選んでください。','Add as many as you need, and choose the type for each.'))+'</div></div>'+
+    (localeOf()!=='in' ? '<div class="field"><label for="m-inv">'+tx('インボイスNo')+'</label><input type="text" id="m-inv" placeholder="T1234567890123" value="'+esc(e['インボイスNo']||'')+'">'+
+      '<div class="hint">'+esc(T('領収書を出さない店は、登録番号（T＋13桁）の入った納品書を「納品書」で上げて、ここに番号を書けば請求書の代わりになります。',
+                                 'If the shop issues no receipt, upload the delivery note carrying the registration number (T + 13 digits) as Delivery Note and enter the number here.'))+'</div></div>' : '')+
     '<div class="actions"><button class="btn" id="m-up">'+tx('上げる')+'</button>'+
     '<button class="btn ghost" id="m-cancel">'+tx('やめる')+'</button></div></div></div>';
   document.body.appendChild(bg);
@@ -3295,19 +3309,28 @@ function evModal(row){
   bg.querySelector('#m-cancel').onclick = function(){ bg.remove(); };
   bg.onclick = function(ev){ if(ev.target===bg) bg.remove(); };
   bg.querySelector('#m-up').onclick = async function(){
-    if(!mFiles.length){ toast(tx('ファイルを選んでください'), true); return; }
+    var invEl = bg.querySelector('#m-inv');
+    var invNew = invEl ? invEl.value.replace(/[\s\-ー－]/g,'').toUpperCase() : '';
+    var invChanged = !!invEl && invNew !== String(e['インボイスNo']||'');
+    if(!mFiles.length && !invChanged){ toast(tx('ファイルを選んでください'), true); return; }
+    if(invEl && invNew && !isJpInvoiceNo(invNew)){ toast(T('インボイスNoは T と数字13桁です','The invoice number is T followed by 13 digits'), true); return; }
     this.disabled = true; this.textContent=tx('上げています…');
     try{
-      var folderId = null;
-      if(e['証憑フォルダ']){ folderId = idFromUrl(e['証憑フォルダ']); }
-      if(!folderId){ var f = await createFolder(e.id+'_'+e['品名']); folderId=f.id; e['証憑フォルダ']=f.webViewLink; }
-      await Promise.all(mFiles.map(function(f){ return uploadTo(folderId, f.file); }));
       var types = [];
-      mFiles.forEach(function(f){ e[f.type]='TRUE'; if(types.indexOf(f.type)<0) types.push(f.type); });
+      if(mFiles.length){
+        var folderId = null;
+        if(e['証憑フォルダ']){ folderId = idFromUrl(e['証憑フォルダ']); }
+        if(!folderId){ var f = await createFolder(e.id+'_'+e['品名']); folderId=f.id; e['証憑フォルダ']=f.webViewLink; }
+        await Promise.all(mFiles.map(function(f){ return uploadTo(folderId, f.file); }));
+        mFiles.forEach(function(f){ e[f.type]='TRUE'; if(types.indexOf(f.type)<0) types.push(f.type); });
+      }
+      var invBefore = e['インボイスNo'] || '';
+      if(invChanged) e['インボイスNo'] = invNew;
       e['更新日時']=nowStr(); e['更新者']=me.name;
       await saveRow('購入', e);
-      logAudit('証憑追加', e.id, '', types.join('・'));
-      toast(types.map(tx).join(isEn()?', ':'・')+tx('を上げました'));
+      if(types.length) logAudit('証憑追加', e.id, '', types.join('・'));
+      if(invChanged) logAudit('インボイスNo', e.id, invBefore, invNew);
+      toast(types.length ? types.map(tx).join(isEn()?', ':'・')+tx('を上げました') : T('インボイスNoを入れました','Invoice No. saved'));
       bg.remove();
       await loadAll(); renderAll();
     }catch(ex){ toast(tx('上げられませんでした：')+ex.message, true); this.disabled=false; this.textContent=tx('上げる'); }
