@@ -792,7 +792,7 @@ var EN = {
   '一般ユーザ':'User','承認者':'Approver','経理':'Accounting','社長':'President',
   // 証憑
   '見積書':'Quotation','発注書':'Purchase Order','納品書':'Delivery Note','請求書':'Invoice','領収書':'Receipt','振込証憑':'Transfer Proof','その他':'Other',
-  '請求書か領収書':'Invoice or Receipt','項目':'Account Item','税込金額':'Amount (Incl. Tax)',
+  '請求書・領収書・納品書':'Invoice, receipt or delivery note','項目':'Account Item','税込金額':'Amount (Incl. Tax)',
   'ファイル':'File','種類':'Type','上げる':'Upload','やめる':'Cancel','ファイルを選んでください':'Please choose a file','上げています…':'Uploading…','を上げました':' uploaded','上げられませんでした：':'Could not upload: ','足りないもの':'Missing','金額':'Amount','なし':'None',
   'この条件だと ':'For this case, ',' が要ります。あとから足せます。':' is required. You can add it later.'
 };
@@ -879,13 +879,13 @@ Object.assign(EN, {
   'どの証憑が要るか':'Which evidence is required','こういうとき':'Situation','要る証憑':'Required evidence',
   '何が足りないか':'What is missing','だれの':'Whose','放置':'Open for','対象':'Entry',
   'あるもの':'Whatever exists','仕訳に要るもの':'Needed for the journal entry',
-  '請求書 か 領収書 のどちらか（必ず要る）':'Either an invoice or a receipt (always required)',
-  '請求書か領収書は必ず要ります':'An invoice or a receipt is always required',
+  '請求書・領収書・納品書のどれか（必ず要る。支払ったことが分かればよい）':'An invoice, a receipt or a delivery note (always required; it just has to show the payment)',
+  '請求書・領収書・納品書のどれかは必ず要ります':'An invoice, a receipt or a delivery note is always required',
   '見積書・発注書・納品書・振込証憑も、あれば全部入れる':
     'Also store the quotation, purchase order, delivery note and payment proof if they exist',
-  '領収書を出さない店':'Shops that issue no receipt',
-  '登録番号（T＋13桁）の入った納品書を「納品書」で入れ、インボイスNoを書けば請求書の代わりになる。カード払いはカードの利用明細を「振込証憑」で足す':
-    'A delivery note carrying the registration number (T + 13 digits) counts as the invoice: upload it as Delivery Note and fill in the Invoice No. For card payments, add the card statement as Payment Proof',
+  'カードの明細':'Card statement',
+  'ドル払いなどでレートを確かめるとき・補助金の対象のときだけ要る。ふだんは要らない。入れるときは個人情報が分からないよう切り取って「振込証憑」で':
+    'Only needed to confirm the exchange rate (e.g. USD payments) or for subsidised projects. Not needed otherwise. If you add one, crop out personal details and upload it as Payment Proof',
   '項目・税込金額・支払方法・証憑・インボイスNo':'Account item, amount incl. tax, payment method, evidence, GSTIN',
   'これが無いと経理が仕訳を起こせません':'Accounting cannot post the journal entry without this',
   '納品済のはずですが日付が入っていません':'It should have arrived but no date is recorded',
@@ -983,10 +983,10 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-17 v63';
+var BUILD = '2026-12-17 v64';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
-var GAS_WANT = 6;
+var GAS_WANT = 7;
 /* 動いている書き込み役の版（ping で分かる）。読み取りは v6 から（古い版ではボタンを出さない）。 */
 var gasVerNum = 0;
 /* 読み取りの状態（ping で分かる）。ready=鍵が入っている。last4=鍵の末尾（経理だけ）。 */
@@ -1069,8 +1069,10 @@ function isNoProject(v){ v=String(v==null?'':v).trim(); return !v || v==='なし
 /* 支払方法ごとに必ず要る証憑 */
 /* 名波さん 2026-09-11:
    基本は請求書か領収書のどちらかが必須。あるものはすべて格納しておく。
-   事業によって必要な証憑は変わる（設定ファイルの projectEvidence で足す）。 */
-var EV_EITHER = ['請求書','領収書'];
+   事業によって必要な証憑は変わる（設定ファイルの projectEvidence で足す）。
+   名波さん 2026-12-17: 納品書・請求書でも大丈夫。支払済であることが分かれば問題ない
+   （領収書を出さない店がある。はざいや等）。カードの明細は、ドル払いのレート確認・補助金の対象のときだけ要る。 */
+var EV_EITHER = ['請求書','領収書','納品書'];
 var PRES_LIMIT = 100000;
 
 /* 締めと支払（名波さん 2026-09-11）
@@ -1512,6 +1514,7 @@ async function boot(){
       gasVer = String(pong.version || 0);
       gasVerNum = Number(pong.version || 0);
       gasOcr = pong.ocr || {};
+      gasRemind = pong.remind || {};
       // 古い書き込み役は振り分けや権限の判断が古いまま動く。気づけるのは管理者だけなので、管理者にだけ出す。
       if((pong.version || 0) < GAS_WANT && (pong.role === 'acc' || isAdmin(me.email))){
         setTimeout(function(){
@@ -2084,18 +2087,13 @@ function evNeeded(e){
 }
 /* 登録番号（T＋13桁）。インドの GSTIN は対象外。 */
 function isJpInvoiceNo(v){ return /^T\d{13}$/.test(String(v==null?'':v).replace(/[\s\-ー－]/g,'').toUpperCase()); }
-/* 登録番号の入った納品書は、それ自体が適格請求書。領収書を出さない店（はざいや等。カード払いは
-   「カード会社の利用明細＋納品書」で保存する決まり）でも、これで請求書の代わりになる。 */
-function deliveryNoteAsInvoice(e){
-  return String(e['納品書']||'').toUpperCase()==='TRUE' && isJpInvoiceNo(e['インボイスNo']);
-}
-/* 請求書か領収書、どちらか1枚は要る（登録番号の入った納品書でもよい） */
+/* 請求書・領収書・納品書のどれか1枚は要る */
 function hasEither(e){
-  return EV_EITHER.some(function(t){ return String(e[t]||'').toUpperCase()==='TRUE'; }) || deliveryNoteAsInvoice(e);
+  return EV_EITHER.some(function(t){ return String(e[t]||'').toUpperCase()==='TRUE'; });
 }
 function evMissing(e){
   var miss = evNeeded(e).filter(function(t){ return String(e[t]||'').toUpperCase()!=='TRUE'; });
-  if(!hasEither(e) && miss.indexOf('請求書')<0 && miss.indexOf('領収書')<0){
+  if(!hasEither(e) && miss.indexOf('請求書')<0 && miss.indexOf('領収書')<0 && miss.indexOf('納品書')<0){
     miss.unshift(isReimb(e['支払方法']) ? '領収書' : '請求書');
   }
   return miss;
@@ -2106,7 +2104,7 @@ function journalMissing(e){
   if(!e['項目']) m.push('項目');
   if(!num(e['税込'])) m.push('税込金額');
   if(!e['支払方法']) m.push('支払方法');
-  if(!hasEither(e)) m.push('請求書か領収書');
+  if(!hasEither(e)) m.push('請求書・領収書・納品書');
   if(!e['インボイスNo'] && !isReimb(e['支払方法'])) m.push('インボイスNo');
   return m;
 }
@@ -2182,6 +2180,11 @@ async function submitEntry(asDraft){
     $('form-err').scrollIntoView({behavior:'smooth', block:'center'});
     return;
   }
+  if(asDraft && editing && editing['状態']===ST.OK){
+    $('form-err').innerHTML = '<div class="err">'+esc(T('承認済みのものは下書きに戻せません。「チェックに出す」で出し直してください。',
+      'An approved entry cannot go back to draft. Use Submit to send it for review again.'))+'</div>';
+    return;
+  }
   $('form-err').innerHTML='';
   // 保存中は両方のボタンを止める。片方だけ止めると、もう片方を押して同じ記入が2件できる（安河内さん 2026-12-17 B0211/B0212）
   if(submitting) return;
@@ -2239,8 +2242,10 @@ async function submitEntry(asDraft){
       // 元の行を直す。フォームに無い列（チェック者など）も引き継ぎ、差し戻しの理由だけ消す（経緯は履歴に残る）
       var before = ed['状態'];
       e = Object.assign({}, ed, e, {'記入日時': ed['記入日時'], '差戻理由':'', 'チェック者':'', 'チェック日時':''});
+      // 承認のあとに直したものは、社長の承認も取り消す（もう一度、金額で振り分け直す）
+      if(before===ST.OK){ e['社長承認者']=''; e['社長承認日時']=''; }
       var res = await saveRow('購入', e);
-      logAudit('直して出し直し', id, before, e['状態']);
+      logAudit(before===ST.OK ? '承認後に直して出し直し' : '直して出し直し', id, before, e['状態']);
       toast(asDraft ? tx('下書きで保存しました') : id + ' ' + tx('をチェックに出しました') + notifiedNote(res));
       clearForm();
       showSavedNow(e);
@@ -2390,6 +2395,15 @@ function entryDetails(e){
   return '<dl class="det">'+out.join('')+'</dl>';
 }
 
+/* 承認のあとでも本人が直せる（名波さん 2026-12-17）。直すと「チェック待ち」に戻り、もう一度承認を受ける。
+   支払済・支払日の入ったものは直せない。書き込み役が v7 より古いと、直した中身を書き込めないので出さない。 */
+var EDIT_APPROVED_GAS = 7;
+function canEditApproved(e){
+  if(e['状態']!==ST.OK || e['支払日']) return false;
+  if((e['記入者メール']||'').toLowerCase()!==me.email.toLowerCase()) return false;
+  return !viaGas() || gasVerNum >= EDIT_APPROVED_GAS;
+}
+
 /* ==================== わたしの記入 ==================== */
 function statusPill(e){
   var s = e['状態'];
@@ -2443,6 +2457,7 @@ function renderMy(){
     else if(e['状態']===ST.WAIT) act = fixBtn + wdBtn;
     else if(e['状態']===ST.DRAFT) act = fixBtn + '<button class="btn sm" data-send="'+e._row+'">'+tx('出す')+'</button>'+wdBtn;
     else if(e['状態']===ST.WD) act = '<button class="btn ghost sm" data-copy="'+e._row+'">'+esc(T('写して出し直す','Copy and resubmit'))+'</button>';
+    else if(e['状態']===ST.OK && canEditApproved(e)) act = fixBtn + (miss.length ? '<button class="btn sm" data-ev="'+e._row+'">'+tx('証憑を上げる')+'</button>' : '');
     else if(miss.length) act = '<button class="btn sm" data-ev="'+e._row+'">'+tx('証憑を上げる')+'</button>';
     var open = myOpen[e.id];
     return '<tr><td class="mono">'+esc(e.id)+'</td><td class="mono">'+md(e['記入日時'])+'</td>'+
@@ -3066,13 +3081,13 @@ function findGaps(){
         why:(e['事業'] && projectEvidence(e['事業']).length
               ? (isEn() ? (e['事業']+' requires '+evNames(projectEvidence(e['事業'])))
                         : (e['事業']+'は'+projectEvidence(e['事業']).join('・')+'が要ります'))
-              : (isEn() ? 'An invoice or a receipt is always required (if the shop issues none, a delivery note with the registration number and the Invoice No. will do)'
-                        : '請求書か領収書は必ず要ります（領収書を出さない店なら、登録番号の入った納品書＋インボイスNoで代えられます）'))+
+              : (isEn() ? 'An invoice, a receipt or a delivery note is always required'
+                        : '請求書・領収書・納品書のどれかは必ず要ります'))+
             (isEn()?' (due ':'（提出期限 ')+limit+(late>0 ? (isEn()?', ':'／')+(isEn() ? (days(late)+' late') : (late+'日すぎています')) : '')+(isEn()?')':'）'),
         who:e['記入者'], days:Math.max(late, daysAgo(e['更新日時']||e['記入日時'])), row:e._row, sheet:'購入'});
     }
     if(e['状態']===ST.OK || e['状態']===ST.PAID){
-      var jm = journalMissing(e).filter(function(x){ return x!=='請求書か領収書'; });
+      var jm = journalMissing(e).filter(function(x){ return x!=='請求書・領収書・納品書'; });
       // 項目・支払方法が空のまま承認されたもの（必須にする前の分）は、承認者・経理が差し戻して本人に直してもらう。
       // 本人の画面には、本人がその場で埋められるもの（インボイスNo）だけ出す。差し戻されれば「差し戻し」として出る。
       if(fillRole(e) !== 'all') jm = jm.filter(function(x){ return x==='インボイスNo'; });
@@ -3172,7 +3187,7 @@ function renderGaps(){
   $('cnt-gaps').hidden = !g.length;
   var by = function(k){ return g.filter(function(x){ return x.kind===k; }).length; };
   $('gaps-tiles').innerHTML =
-    (by('証憑') ? '<div class="tile alert"><div class="k">証憑が足りない</div><div class="v">'+cnt(by('証憑'))+'</div><div class="n">請求書か領収書は必ず要ります</div></div>'
+    (by('証憑') ? '<div class="tile alert"><div class="k">証憑が足りない</div><div class="v">'+cnt(by('証憑'))+'</div><div class="n">請求書・領収書・納品書のどれかは必ず要ります</div></div>'
                 : tile('証憑が足りない',cnt(0),'ありません')) +
     (by('仕訳') ? '<div class="tile alert"><div class="k">仕訳が起こせない</div><div class="v">'+cnt(by('仕訳'))+'</div><div class="n">項目・インボイスNoなど</div></div>'
                 : tile('仕訳が起こせない',cnt(0),'ありません')) +
@@ -3193,9 +3208,9 @@ function renderGaps(){
       }).join('')+'</tbody></table></div>';
   }
   var pe = (orgConfig && orgConfig.projectEvidence) || {};
-  var rules = [['すべて','請求書 か 領収書 のどちらか（必ず要る）'],
+  var rules = [['すべて','請求書・領収書・納品書のどれか（必ず要る。支払ったことが分かればよい）'],
                ['あるもの','見積書・発注書・納品書・振込証憑も、あれば全部入れる'],
-               ['領収書を出さない店','登録番号（T＋13桁）の入った納品書を「納品書」で入れ、インボイスNoを書けば請求書の代わりになる。カード払いはカードの利用明細を「振込証憑」で足す'],
+               ['カードの明細','ドル払いなどでレートを確かめるとき・補助金の対象のときだけ要る。ふだんは要らない。入れるときは個人情報が分からないよう切り取って「振込証憑」で'],
                ['仕訳に要るもの','項目・税込金額・支払方法・証憑・インボイスNo']];
   Object.keys(pe).forEach(function(k){ rules.push([k+'（事業）', pe[k].join('・')]); });
   var deadlines = isEn()
@@ -3288,8 +3303,8 @@ function evModal(row){
       '<div id="m-existing"></div>'+
       '<div class="hint">'+esc(T('いくつでも足せます。ファイルごとに種類を選んでください。','Add as many as you need, and choose the type for each.'))+'</div></div>'+
     (localeOf()!=='in' ? '<div class="field"><label for="m-inv">'+tx('インボイスNo')+'</label><input type="text" id="m-inv" placeholder="T1234567890123" value="'+esc(e['インボイスNo']||'')+'">'+
-      '<div class="hint">'+esc(T('領収書を出さない店は、登録番号（T＋13桁）の入った納品書を「納品書」で上げて、ここに番号を書けば請求書の代わりになります。',
-                                 'If the shop issues no receipt, upload the delivery note carrying the registration number (T + 13 digits) as Delivery Note and enter the number here.'))+'</div></div>' : '')+
+      '<div class="hint">'+esc(T('請求書・納品書・領収書に出ている登録番号（T＋13桁）。仕訳に使います。書類が届いてから書いても構いません。',
+                                 'The registration number (T + 13 digits) on the invoice, delivery note or receipt. Used for the journal entry. You can fill it in once the document arrives.'))+'</div></div>' : '')+
     '<div class="actions"><button class="btn" id="m-up">'+tx('上げる')+'</button>'+
     '<button class="btn ghost" id="m-cancel">'+tx('やめる')+'</button></div></div></div>';
   document.body.appendChild(bg);
@@ -3531,6 +3546,33 @@ function ocrKeyBox(){
       '<button class="btn sm" id="btn-ocr-key">'+esc(T('保存','Save'))+'</button>'+
       (gasOcr.ready ? '<button class="btn ghost sm" id="btn-ocr-key-off">'+esc(T('鍵を消す','Remove key'))+'</button>' : '')+'</div></div>';
 }
+/* チェック待ちのまとめメール（名波さん 2026-12-17）。平日の朝9時に、1日以上たまっているものを承認者ごとに1通で送る。
+   書き込み役 v7 から。オン・オフは経理だけ。 */
+var gasRemind = {};
+function remindBox(){
+  if(!viaGas() || gasVerNum < 7) return '';
+  var on = !!gasRemind.on;
+  return '<div style="margin-top:22px; padding-top:18px; border-top:1px solid var(--line)">'+
+    '<b style="font-family:\'Zen Kaku Gothic New\',sans-serif;font-size:.9rem">'+esc(T('チェック待ちのまとめメール','Daily reminder of pending reviews'))+'</b> '+
+    (on ? '<span class="pill p-ok">'+esc(T('送っています','On'))+'</span>' : '<span class="pill p-mute">'+esc(T('送っていません','Off'))+'</span>')+
+    '<p style="margin:6px 0 12px;color:var(--sub);font-size:.84rem">'+esc(T(
+      '平日の朝9時に、1日以上チェック待ちのままの記入を、承認者ごとに1通にまとめてメールで知らせます（出したときのメールとは別）。',
+      'On weekday mornings at 9:00, each approver gets one email listing entries that have waited a day or more (in addition to the email sent on submission).'))+'</p>'+
+    '<div class="toolbar"><button class="btn sm" id="btn-remind">'+esc(on ? T('止める','Turn off') : T('送るようにする','Turn on'))+'</button></div></div>';
+}
+function wireRemindBox(){
+  var b = $('btn-remind');
+  if(b) b.onclick = async function(){
+    var want = !gasRemind.on;
+    this.disabled = true;
+    try{
+      var r = await gas({action:'remind', on:want});
+      gasRemind = r.remind || {on:want};
+      toast(want ? T('まとめメールを送るようにしました','Daily reminder turned on') : T('まとめメールを止めました','Daily reminder turned off'));
+      renderAll();
+    }catch(e){ toast(T('変えられませんでした：','Could not change: ')+e.message, true); this.disabled = false; }
+  };
+}
 function wireOcrKeyBox(){
   var b = $('btn-ocr-key');
   if(b) b.onclick = async function(){
@@ -3643,7 +3685,7 @@ function renderSettings(){
         (incomeFolder() ? '<a href="https://drive.google.com/drive/folders/'+esc(incomeFolder())+'" target="_blank" rel="noopener">開く</a>' : '')+'</div>'+
         '<div class="hint">入金予定を足すときの請求書がここに入ります。入金予定を足す人（承認者・経理）に、このフォルダを「編集者」で共有しておいてください。</div></div>'
       : '')+
-    (isAdmin(me.email) ? gasBox() + ocrKeyBox() : '');
+    (isAdmin(me.email) ? gasBox() + ocrKeyBox() + remindBox() : '');
   var ipf = $('btn-inc-prefix');
   if(ipf) ipf.onclick = async function(){
     var v = String($('inc-prefix').value||'').trim().toUpperCase();
@@ -3719,6 +3761,7 @@ function renderSettings(){
   };
   wireGasBox();
   wireOcrKeyBox();
+  wireRemindBox();
 
   $('users-box').innerHTML =
     (!hasAcc ? '<div class="err">経理ロールの人がまだいません。いまは誰でもロールを変えられます。'+
@@ -4171,6 +4214,9 @@ function showEditBanner(){
   b.innerHTML = '<span class="pill p-warn">'+esc(editing.id)+'</span><span>'+
     esc(editing['状態']===ST.DRAFT
       ? T('を直しています。同じ番号のまま、下書きで保存するか、チェックに出せます。','is being edited. Save it as a draft again or submit it, under the same number.')
+      : editing['状態']===ST.OK
+      ? T('（承認済み）を直しています。出すと承認は取り消され、同じ番号のまま、もう一度チェックに回ります。下書きには戻せません。',
+          '(approved) is being fixed. Submitting cancels the approval and sends it for review again under the same number. It cannot go back to draft.')
       : T('を直しています。出すと同じ番号のまま、もう一度チェックに回ります。','is being fixed. Submitting sends it for review again under the same number.'))+
     '</span><button type="button" class="btn ghost sm" id="btn-edit-cancel">'+esc(T('直すのをやめる','Stop editing'))+'</button>';
   $('btn-edit-cancel').onclick = function(){ clearForm(); };
@@ -4178,6 +4224,8 @@ function showEditBanner(){
 /* asCopy=true は取り下げたものから。取り下げの記録は残し、内容だけ写して新しい番号で出す。 */
 function reopen(row, asCopy){
   var e = DB['購入'].filter(function(x){ return x._row===row; })[0]; if(!e) return;
+  if(!asCopy && e['状態']===ST.OK && !confirm(T(e.id+' は承認済みです。\n直して出すと承認は取り消され、もう一度チェックに回ります（承認者にメールが届きます）。直しますか。',
+      e.id+' is already approved.\nIf you edit and resubmit it, the approval is cancelled and it goes back for review (the approver is emailed). Edit it?'))) return;
   editing = asCopy ? null : e;
   editingExisting = null;
   if(editing && e['証憑フォルダ']){

@@ -30,7 +30,7 @@ var FALLBACK_ADMINS = ['r.yasukouchi@m2-labo.jp'];
 
 /* この書き込み役の版。中身を変えたら1つ上げ、アプリの GAS_WANT も同じ数にします。
    貼り直し忘れで古い版が動き続けると、アプリが管理者に知らせます（2026-10-27 承認者に記入が届かなかった件）。 */
-var GAS_VERSION = 6;
+var GAS_VERSION = 7;
 
 var SHEETS = {
   '購入': ['id','記入日時','記入者メール','記入者','状態','種別','部門','発注日','項目','品名','購入理由','購入先',
@@ -67,7 +67,8 @@ function doPost(e) {
     var me = lookupPerson(email);
     switch (req.action) {
       case 'ping':   return json({ ok: true, version: GAS_VERSION, email: email, role: me.role, depts: me.depts,
-                                  spreadsheetId: book().getId(), spreadsheetName: book().getName(), ocr: ocrStatus(me) });
+                                  spreadsheetId: book().getId(), spreadsheetName: book().getName(), ocr: ocrStatus(me),
+                                  remind: remindStatus() });
       case 'ensure': return json(doEnsure(me));
       case 'read':   return json(doRead(me, req.sheets));
       case 'newid':  return json({ ok: true, id: reserveId(req.prefix, numberedSheet(req.sheet)) });
@@ -75,6 +76,7 @@ function doPost(e) {
       case 'update': return json(doUpdate(me, req.sheet, req.row, req.rowIndex, req.matchId));
       case 'ocr':    return json(doOcr(email, req.mediaType, req.data));
       case 'ocrkey': return json(doOcrKey(me, req.key, req.model));
+      case 'remind': return json(doRemindSetting(me, !!req.on));
       default:       return json({ error: '知らない操作です: ' + req.action });
     }
   } catch (err) {
@@ -499,7 +501,9 @@ function doUpdate(me, name, row, rowIndex, matchId) {
   // 承認のあとに本人が証憑を足すとき：証憑の列だけを今の行に重ねる。ほかの列はシートの値のまま。
   delete row.__evidenceOnly;
   var ownRow = String(old['記入者メール'] || '').toLowerCase() === me.email;
-  if (name === '購入' && ownRow && OPEN_STATES.indexOf(String(old['状態'] || '')) < 0 &&
+  // 承認済みを本人が直して「チェック待ち」に戻すときは、行をまるごと書く（名波さん 2026-12-17）
+  var reopening = name === '購入' && ownRow && isReopen(old, row);
+  if (name === '購入' && ownRow && !reopening && OPEN_STATES.indexOf(String(old['状態'] || '')) < 0 &&
       me.role !== 'acc' && me.role !== 'pres') {
     var raw = sh.getRange(rowIndex, 1, 1, head.length).getValues()[0];
     var merged = { _row: rowIndex, __evidenceOnly: true };
@@ -514,12 +518,16 @@ function doUpdate(me, name, row, rowIndex, matchId) {
   lock.waitLock(20000);
   try {
     if (name === '購入') row['記入者メール'] = old['記入者メール'] || me.email;
+    if (reopening) {   // 承認の記録は取り消す（経緯は履歴に残る）。支払の列は元のまま
+      row['チェック者'] = ''; row['チェック日時'] = ''; row['社長承認者'] = ''; row['社長承認日時'] = '';
+      row['支払日'] = old['支払日'] || ''; row['返金日'] = old['返金日'] || '';
+    }
     var arr = head.map(function (h) { return row[h] !== undefined && row[h] !== null ? row[h] : ''; });
     sh.getRange(rowIndex, 1, 1, head.length).setValues([arr]);
     logIt(me, '更新', name + ' ' + (row['id'] || rowIndex), String(old['状態'] || ''), String(row['状態'] || ''));
     // 状態が「チェック待ち」「社長待ち」に変わったときだけ知らせる（同じ状態のままの更新では送らない）
     var notified = (name === '購入' && String(row['状態'] || '') !== String(old['状態'] || ''))
-      ? notifyReview(row, String(row['状態'] || '')) : [];
+      ? notifyReview(row, String(row['状態'] || ''), String(old['状態'] || '')) : [];
     return { ok: true, notified: notified };
   } finally {
     lock.releaseLock();
@@ -549,23 +557,25 @@ function reviewersFor(entry, state) {
   var self = String(entry['記入者メール'] || '').toLowerCase();
   return to.filter(function (e, i) { return e !== self && to.indexOf(e) === i; });
 }
-function notifyReview(entry, state) {
+function notifyReview(entry, state, prevState) {
   if (state !== 'チェック待ち' && state !== '社長待ち') return [];
   try {
     var to = reviewersFor(entry, state);
     if (!to.length) return [];
     var en = /\.in$/.test(ALLOWED_DOMAIN);
+    var redo = prevState === '承認済';
     var amount = Number(String(entry['税込'] || 0).replace(/[^0-9.-]/g, '')) || 0;
     var subject = en
-      ? '[Choreia Budget] Please review ' + entry['id'] + ' ' + (entry['品名'] || '')
-      : '[Choreia 予算] チェックをお願いします ' + entry['id'] + ' ' + (entry['品名'] || '');
+      ? '[Choreia Budget] Please review ' + (redo ? '(edited after approval) ' : '') + entry['id'] + ' ' + (entry['品名'] || '')
+      : '[Choreia 予算] チェックをお願いします' + (redo ? '（承認後に直されました）' : '') + ' ' + entry['id'] + ' ' + (entry['品名'] || '');
     var lines = en ? [
-      (entry['記入者'] || '') + ' submitted an entry for your review.', '',
+      (entry['記入者'] || '') + (redo ? ' edited an approved entry. Please review it again.' : ' submitted an entry for your review.'), '',
       'No.: ' + entry['id'], 'Item: ' + (entry['品名'] || ''), 'Amount (incl. tax): ' + amount.toLocaleString('en-IN'),
       'Department: ' + (entry['部門'] || ''), 'Reason: ' + (entry['購入理由'] || ''), '',
       'Open the app → Review: ' + APP_URL
     ] : [
-      (entry['記入者'] || '') + ' さんから、チェック待ちの記入が届きました。' +
+      (entry['記入者'] || '') + (redo ? ' さんが、承認済みの記入を直しました。もう一度チェックをお願いします。'
+                                     : ' さんから、チェック待ちの記入が届きました。') +
         (state === '社長待ち' ? '（10万円以上のため、社長の確認待ちです）' : ''), '',
       '番号：' + entry['id'], '品名：' + (entry['品名'] || ''), '金額（税込）：' + amount.toLocaleString('ja-JP') + ' 円',
       '部門：' + (entry['部門'] || ''), '購入理由：' + (entry['購入理由'] || ''), '',
@@ -577,6 +587,74 @@ function notifyReview(entry, state) {
   } catch (e) {
     return [];
   }
+}
+
+/* 承認済みを本人が直して、チェック待ちに戻すところか */
+function isReopen(old, row) {
+  return String(old['状態'] || '') === '承認済' && String(row['状態'] || '') === 'チェック待ち';
+}
+
+/* ==================== チェック待ちのまとめメール ====================
+   名波さん 2026-12-17「チェック待ちがたまりがち。承認者にチェック依頼のメールが飛ぶと助かる」。
+   出したときのメール（notifyReview）に加えて、平日の朝9時に、1日以上たまっているものを
+   承認者ごとに1通にまとめて送る。オンにするのは経理（設定画面）。時間で動く仕組み（トリガー）を1つ置く。 */
+var REMIND_HANDLER = 'remindPending';
+var REMIND_MIN_DAYS = 1;
+function remindStatus() {
+  try {
+    return { on: ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === REMIND_HANDLER; }) };
+  } catch (e) { return { on: false }; }
+}
+function doRemindSetting(me, on) {
+  if (me.role !== 'acc') return { error: 'まとめメールの設定は経理だけができます。' };
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === REMIND_HANDLER) ScriptApp.deleteTrigger(t);
+  });
+  if (on) {
+    ScriptApp.newTrigger(REMIND_HANDLER).timeBased().atHour(9).everyDays(1).inTimezone('Asia/Tokyo').create();
+  }
+  return { ok: true, remind: remindStatus() };
+}
+function daysSince(v) {
+  var d = v instanceof Date ? v : new Date(String(v || '').replace(/-/g, '/'));
+  if (isNaN(d.getTime())) return 0;
+  return Math.floor((Date.now() - d.getTime()) / 86400000);
+}
+function remindPending() {
+  var dow = Number(Utilities.formatDate(new Date(), 'Asia/Tokyo', 'u'));   // 1=月 … 7=日
+  if (dow >= 6) return;                                                     // 土日は送らない
+  var byPerson = {};
+  readRows('購入').forEach(function (e) {
+    var st = String(e['状態'] || '');
+    if (st !== 'チェック待ち' && st !== '社長待ち') return;
+    var age = daysSince(e['更新日時'] || e['記入日時']);
+    if (age < REMIND_MIN_DAYS) return;
+    reviewersFor(e, st).forEach(function (to) {
+      (byPerson[to] = byPerson[to] || []).push({ e: e, age: age, st: st });
+    });
+  });
+  var en = /\.in$/.test(ALLOWED_DOMAIN);
+  Object.keys(byPerson).forEach(function (to) {
+    var list = byPerson[to].sort(function (a, b) { return b.age - a.age; });
+    var lines = (en
+      ? ['These entries are waiting for your review (' + list.length + ').', '']
+      : ['チェック待ちの記入が ' + list.length + ' 件あります。', ''])
+      .concat(list.map(function (x) {
+        var amount = Number(String(x.e['税込'] || 0).replace(/[^0-9.-]/g, '')) || 0;
+        return en
+          ? '・' + x.e['id'] + ' ' + (x.e['品名'] || '') + ' / ' + amount.toLocaleString('en-IN') + ' / ' + (x.e['記入者'] || '') + ' / ' + x.age + ' day(s)'
+          : '・' + x.e['id'] + '　' + (x.e['品名'] || '') + '　' + amount.toLocaleString('ja-JP') + ' 円　' + (x.e['記入者'] || '') + ' さん　' +
+            x.age + ' 日' + (x.st === '社長待ち' ? '（社長の確認待ち）' : '');
+      }))
+      .concat(en ? ['', 'Open the app → Review: ' + APP_URL]
+                 : ['', 'アプリの「チェックする」から確認できます：' + APP_URL, '', '※ 平日の朝に、Choreia 予算から自動で送っています。']);
+    try {
+      MailApp.sendEmail({ to: to, name: en ? 'Choreia Budget' : 'Choreia 予算',
+        subject: en ? '[Choreia Budget] ' + list.length + ' entries waiting for review'
+                    : '[Choreia 予算] チェック待ちが ' + list.length + ' 件あります',
+        body: lines.join('\n') });
+    } catch (err) {}
+  });
 }
 
 // 承認のあとでも本人が足してよい列。証憑と、届いてから分かる事実（インボイスNo・検収日）だけ。
@@ -600,6 +678,11 @@ function canWrite(me, name, row, old) {
       return '自分の記入は自分で承認できません。';
     }
     if (mine && (st === '下書き' || st === '差し戻し' || st === 'チェック待ち')) return null;
+    // 承認済みを本人が直すときは、必ず「チェック待ち」に戻す。支払日の入ったものは直せない（名波さん 2026-12-17）
+    if (mine && isReopen(old, row)) {
+      if (String(old['支払日'] || '')) return '支払が済んだものは直せません。経理に直してもらってください。';
+      return null;
+    }
     // 承認のあとでも、本人が証憑を足すのは認める（請求書があとから届くことが多い）。
     // doUpdate が証憑の列だけを取り込んだ行にしてから渡す（__evidenceOnly）。ほかの列は変わらない。
     if (mine && row.__evidenceOnly) return null;
