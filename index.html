@@ -535,6 +535,7 @@
               <input type="file" id="f-files" multiple>
               <div class="hint" id="hint-evidence">見積書・請求書など。あとから足せます。</div>
             </div>
+            <div class="field" id="noev-box" hidden></div>
             <div class="actions">
               <button class="btn" id="btn-submit">チェックに出す</button>
               <button class="btn ghost" id="btn-draft">下書きで保存</button>
@@ -953,6 +954,7 @@ function applyLang(){
   var rate = Math.round(TAX*100);
   if($('hint-net')) $('hint-net').textContent = en ? ('Automatically calculated at '+rate+'%. Please correct if it is different.') : (rate+'%で自動計算。違うときは直してください。');
   if($('btn-lang')) $('btn-lang').textContent = en ? '日本語' : 'English';
+  if($('f-noev')) renderNoEv($('f-noev').value==='その他' ? ($('f-noev-text').value || 'その他') : $('f-noev').value);
   var IN = localeOf()==='in';
   if($('f-invoice')){
     $('f-invoice').placeholder = IN ? '22AAAAA0000A1Z5' : 'T1234567890123';
@@ -983,7 +985,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-17 v64';
+var BUILD = '2026-12-22 v65';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 7;
@@ -2091,9 +2093,47 @@ function isJpInvoiceNo(v){ return /^T\d{13}$/.test(String(v==null?'':v).replace(
 function hasEither(e){
   return EV_EITHER.some(function(t){ return String(e[t]||'').toUpperCase()==='TRUE'; });
 }
+/* 請求書が記入した人の手元に来ないとき（経理に直接届く・発行されない）。
+   本人が理由を選ぶと、本人の画面の「請求書がまだです」を消す。経理の「抜けているもの」には理由つきで残す。
+   シートの列は増やさず「備考」に1行で残す（書き込み役の貼り直しが要らない）。
+   立替は精算に領収書が要るので対象外。事業ごとに決まっている証憑も、これでは消えない。 */
+var NOEV_MARK = '【請求書なし】';
+var NOEV_REASONS = [['経理に直接届く','Sent directly to accounting'],['発行されない','Not issued by the vendor'],['その他','Other']];
+function noEvOf(note){
+  var line = String(note==null?'':note).split('\n').filter(function(x){ return x.indexOf(NOEV_MARK)===0; })[0];
+  return line ? line.slice(NOEV_MARK.length).trim() : '';
+}
+function withNoEv(note, reason){
+  var rest = String(note==null?'':note).split('\n').filter(function(x){ return x && x.indexOf(NOEV_MARK)!==0; });
+  if(reason) rest.push(NOEV_MARK + reason.replace(/\s+/g,' '));
+  return rest.join('\n');
+}
+function noEvReason(e){
+  return (hasEither(e) || isReimb(e['支払方法'])) ? '' : noEvOf(e['備考']);
+}
+function noEvLabel(reason){
+  var hit = NOEV_REASONS.filter(function(x){ return x[0]===reason; })[0];
+  return T('請求書は手元に来ない：','No invoice to attach: ') + (hit && isEn() ? hit[1] : reason);
+}
+function renderNoEv(reason){
+  var known = NOEV_REASONS.some(function(x){ return x[0]===reason && reason!=='その他'; });
+  var sel = !reason ? '' : (known ? reason : 'その他');
+  $('noev-box').innerHTML = '<label for="f-noev">'+esc(T('請求書が自分に届かないとき','If no invoice will reach you'))+'</label>'+
+    '<select id="f-noev"><option value="">'+esc(T('届く（いま付ける・あとから足す）','It will (attach now or later)'))+'</option>'+
+    NOEV_REASONS.map(function(x){ return '<option value="'+esc(x[0])+'"'+(sel===x[0]?' selected':'')+'>'+esc(T(x[0],x[1]))+'</option>'; }).join('')+'</select>'+
+    '<input type="text" id="f-noev-text" style="margin-top:6px" placeholder="'+esc(T('理由を短く書いてください','Briefly explain why'))+'" value="'+esc(sel==='その他' && reason!=='その他' ? reason : '')+'"'+(sel==='その他'?'':' hidden')+'>'+
+    '<div class="hint">'+esc(T('選ぶと「請求書がまだです」が出なくなります。理由は承認者と経理に見えます。',
+                               'Choosing a reason clears the "invoice missing" alert. Approvers and accounting can see the reason.'))+'</div>';
+  $('f-noev').onchange = function(){ $('f-noev-text').hidden = this.value!=='その他'; };
+}
+function noEvInput(){
+  if(!$('f-noev') || isReimb($('f-pay').value)) return '';
+  var v = $('f-noev').value;
+  return v==='その他' ? $('f-noev-text').value.trim() : v;
+}
 function evMissing(e){
   var miss = evNeeded(e).filter(function(t){ return String(e[t]||'').toUpperCase()!=='TRUE'; });
-  if(!hasEither(e) && miss.indexOf('請求書')<0 && miss.indexOf('領収書')<0 && miss.indexOf('納品書')<0){
+  if(!hasEither(e) && !noEvReason(e) && miss.indexOf('請求書')<0 && miss.indexOf('領収書')<0 && miss.indexOf('納品書')<0){
     miss.unshift(isReimb(e['支払方法']) ? '領収書' : '請求書');
   }
   return miss;
@@ -2159,6 +2199,8 @@ function updateRoute(){
   var pill=$('pres-pill'), bar=$('routebar');
   if(g >= presLimit()){ pill.textContent=tx('必要になります'); pill.className='pill p-bad'; bar.classList.add('hot'); }
   else { pill.textContent=tx('今回は不要'); pill.className='pill p-mute'; bar.classList.remove('hot'); }
+  if(!$('f-noev')) renderNoEv('');
+  $('noev-box').hidden = isReimb($('f-pay').value);
   var need = evNeeded({'支払方法':$('f-pay').value, '税込':g, '事業':$('f-project').value});
   $('hint-evidence').textContent = need.length ? (tx('この条件だと ') + need.map(tx).join(isEn()?', ':'・') + tx(' が要ります。あとから足せます。')) : tx('見積書・請求書など。あとから足せます。');
 }
@@ -2175,6 +2217,7 @@ async function submitEntry(asDraft){
   if(!form.item) err.push('項目');
   if(!$('f-pay').value) err.push('支払方法');
   if(purposesFor(form.item).length && !form.purpose) err.push('何のために使うか');
+  if($('f-noev') && $('f-noev').value==='その他' && !isReimb($('f-pay').value) && !noEvInput()) err.push(T('請求書が届かない理由','Reason no invoice will arrive'));
   if(err.length && !asDraft){
     $('form-err').innerHTML = '<div class="err">'+esc(err.map(tx).join(isEn()?', ':'・'))+' '+tx('が空です。埋めてから出してください。')+'</div>';
     $('form-err').scrollIntoView({behavior:'smooth', block:'center'});
@@ -2206,7 +2249,8 @@ async function submitEntry(asDraft){
       folder = await createFolder(id + '_' + name);
     }
     var flags = {};
-    if(ed) ['見積書','発注書','納品書','請求書','領収書','振込証憑','その他'].forEach(function(k){ if(ed[k]) flags[k] = ed[k]; });
+    if(ed) ['見積書','発注書','納品書','請求書','領収書','振込証憑','その他'].forEach(function(k){
+      if(editingTypes ? editingTypes[k] : ed[k]) flags[k] = editingTypes ? 'TRUE' : ed[k]; });
     if(pendingFiles.length){
       progress(btn, T('証憑を上げています（'+pendingFiles.length+'件）…','Uploading '+pendingFiles.length+' file(s)…'));
       await Promise.all(pendingFiles.map(function(pf){ return uploadTo(folder.id, pf.file); }));
@@ -2238,6 +2282,8 @@ async function submitEntry(asDraft){
       '更新日時':nowStr(), '更新者':me.name
     };
     e['支払期限'] = dueOf(e);
+    // 請求書などが入ったら、届かない理由は要らないので消す
+    e['備考'] = withNoEv(ed ? ed['備考'] : '', hasEither(e) ? '' : noEvInput());
     if(ed){
       // 元の行を直す。フォームに無い列（チェック者など）も引き継ぎ、差し戻しの理由だけ消す（経緯は履歴に残る）
       var before = ed['状態'];
@@ -2336,8 +2382,9 @@ function clearForm(){
   pendingFiles=[]; $('f-files').value=''; renderFiles(); form.item=''; form.purpose='';
   if($('ocrbox')) $('ocrbox').innerHTML = '';
   Array.prototype.forEach.call(document.querySelectorAll('.ocrfill'), function(el){ el.classList.remove('ocrfill'); });
+  renderNoEv('');
   chips($('ch-item'),'項目','item'); updateRoute();
-  editing = null; editingExisting = null; showEditBanner();
+  editing = null; editingExisting = null; editingTypes = null; showEditBanner();
 }
 
 /* 記入した内容をぜんぶ並べる。記入欄にある項目は空でも「未記入」と出す（何が空かも見えるように）。
@@ -2449,6 +2496,7 @@ function renderMy(){
     var sub = [];
     if(e['状態']===ST.REJ && e['差戻理由']) sub.push(tx('差し戻し：')+esc(e['差戻理由']));
     if(miss.length && e['状態']!==ST.DRAFT && e['状態']!==ST.WD) sub.push(isEn() ? ('Missing: '+esc(miss.map(tx).join(', '))) : (esc(miss.join('・'))+'がまだです'));
+    if(noEvReason(e) && e['状態']!==ST.WD) sub.push(esc(noEvLabel(noEvReason(e))));
     if(e['種別'] && e['種別']!=='購入') sub.push(esc(e['種別']));
     var act = '';
     var wdBtn = ' <button class="btn ghost sm" data-wd="'+e._row+'">'+tx('取り下げる')+'</button>';
@@ -2531,6 +2579,7 @@ function approveCard(e, waitFor){
       entryDetails(e)+
       (waitFor ? '<div style="color:var(--sub);font-size:.85rem;margin-top:4px">'+esc(T('チェックする人：','Approver: ')+waitFor)+'</div>' : '')+
       (miss.length ? '<div style="margin-top:8px"><span class="pill p-warn">'+esc(evNames(miss))+(isEn()?' still missing':'がまだ')+'</span></div>' : '')+
+      (noEvReason(e) ? '<div style="margin-top:8px"><span class="pill p-info">'+esc(noEvLabel(noEvReason(e)))+'</span></div>' : '')+
       (blank.length ? '<div style="margin-top:8px"><span class="pill p-bad">'+esc(blank.join(isEn()?', ':'・'))+
         esc(T(' が空です。差し戻して、記入した人に入れてもらってください。',' is empty. Please send it back so the person can fill it in.'))+'</span></div>' : '')+
       '<div class="actions">'+(blank.length
@@ -3086,11 +3135,19 @@ function findGaps(){
             (isEn()?' (due ':'（提出期限 ')+limit+(late>0 ? (isEn()?', ':'／')+(isEn() ? (days(late)+' late') : (late+'日すぎています')) : '')+(isEn()?')':'）'),
         who:e['記入者'], days:Math.max(late, daysAgo(e['更新日時']||e['記入日時'])), row:e._row, sheet:'購入'});
     }
+    // 本人には出さないが、経理には「証憑なしで来ている」と分かるように残す
+    var noev = noEvReason(e), acc = me.role==='acc' || me.role==='pres';
+    if(noev && !miss.length && acc)
+      out.push({kind:'証憑', id:e.id, title:e['品名'], sub:sub,
+        what:T('請求書は記入者に届かない','No invoice will reach the requester'), why:T('理由：','Reason: ')+noEvLabel(noev).replace(/^.*?[：:]\s*/,''),
+        who:e['記入者'], days:daysAgo(e['更新日時']||e['記入日時']), row:e._row, sheet:'購入'});
     if(e['状態']===ST.OK || e['状態']===ST.PAID){
       var jm = journalMissing(e).filter(function(x){ return x!=='請求書・領収書・納品書'; });
       // 項目・支払方法が空のまま承認されたもの（必須にする前の分）は、承認者・経理が差し戻して本人に直してもらう。
       // 本人の画面には、本人がその場で埋められるもの（インボイスNo）だけ出す。差し戻されれば「差し戻し」として出る。
       if(fillRole(e) !== 'all') jm = jm.filter(function(x){ return x==='インボイスNo'; });
+      // 請求書が手元に来ない人は番号も分からない。インボイスNoは経理にだけ出す
+      if(noev && !acc) jm = jm.filter(function(x){ return x!=='インボイスNo'; });
       if(jm.length) out.push({kind:'仕訳', id:e.id, title:e['品名'], sub:sub,
         what:jm.join('・')+'がない',
         why:'これが無いと経理が仕訳を起こせません', who:e['記入者'],
@@ -4200,11 +4257,18 @@ async function sendDraft(row){
 /* 差し戻されたものを直すとき、元の記入をそのまま直す（番号・証憑フォルダ・記入日時はそのまま）。
    以前は別の番号で新しく作っていたので、差し戻しの元が残り続け、証憑フォルダも分かれていた。 */
 var editing = null;
+var editingTypes = null;   // 直している記入に入っている書類の種類（あとから変えられる）
 function renderExisting(){
   var box = $('existing-ev');
   if(!editing || !editing['証憑フォルダ']){ if(box) box.remove(); return; }
   if(!box){ $('f-files').insertAdjacentHTML('beforebegin', '<div id="existing-ev"></div>'); box = $('existing-ev'); }
-  box.innerHTML = existingHtml(editingExisting, editing['証憑フォルダ']);
+  box.innerHTML = existingHtml(editingExisting, editing['証憑フォルダ']) +
+    (editingTypes && editingExisting && editingExisting.length
+      ? '<div style="margin:6px 0 10px;font-size:.82rem"><b>'+esc(T('入っている書類の種類（違うときは直せます）','Document types attached (you can correct these)'))+'</b><br>'+
+        EV_TYPES.map(function(t){ return '<label style="display:inline-flex;align-items:center;gap:4px;margin:4px 12px 0 0;font-weight:400"><input type="checkbox" style="width:auto" data-evt="'+esc(t)+'"'+(editingTypes[t]?' checked':'')+'>'+esc(tx(t))+'</label>'; }).join('')+'</div>' : '');
+  box.onchange = function(ev){
+    var t = ev.target.getAttribute('data-evt'); if(t && editingTypes) editingTypes[t] = ev.target.checked;
+  };
 }
 function showEditBanner(){
   var b = $('edit-banner');
@@ -4227,7 +4291,8 @@ function reopen(row, asCopy){
   if(!asCopy && e['状態']===ST.OK && !confirm(T(e.id+' は承認済みです。\n直して出すと承認は取り消され、もう一度チェックに回ります（承認者にメールが届きます）。直しますか。',
       e.id+' is already approved.\nIf you edit and resubmit it, the approval is cancelled and it goes back for review (the approver is emailed). Edit it?'))) return;
   editing = asCopy ? null : e;
-  editingExisting = null;
+  editingExisting = null; editingTypes = null;
+  if(editing){ editingTypes = {}; EV_TYPES.forEach(function(t){ editingTypes[t] = String(e[t]||'').toUpperCase()==='TRUE'; }); }
   if(editing && e['証憑フォルダ']){
     listFolder(idFromUrl(e['証憑フォルダ'])).then(function(fs){ if(editing===e){ editingExisting = fs; renderExisting(); } },
                                                   function(){ if(editing===e){ editingExisting = []; renderExisting(); } });
@@ -4244,6 +4309,7 @@ function reopen(row, asCopy){
   form.genpon = e['原本郵送'] || '無';
   chips($('ch-dept'),'部門','dept'); chips($('ch-item'),'項目','item');
   $('tatebox').hidden = !isReimb($('f-pay').value);
+  renderNoEv(noEvOf(e['備考']));
   updateRoute();
   showEditBanner();
   $('f-name').scrollIntoView({behavior:'smooth', block:'center'});
