@@ -145,7 +145,7 @@ def take_user(pw, drive):
           lambda: (t.type('#f-gross', '27500'), t.move_to(t.page.locator('#f-net'))))
     t.say('費用を負担する部門と、項目を選びます。',
           lambda: (chip(t, 'ch-dept', 'D-base'), chip(t, 'ch-item', '備品消耗品_研究開発(新製品)')))
-    t.say('購入先と支払方法を入れます。インボイス番号が分かれば入れてください。',
+    t.say('購入先と支払方法を入れます。インボイス番号は、書類になければWEB検索で調べて入れます。登録がなければ「なし」を選びます。',
           lambda: (t.type('#f-vendor', 'サンプル照明株式会社'), t.page.locator('#f-pay').select_option('銀行振込'),
                    t.move_to(t.page.locator('#f-pay')), t.type('#f-invoice', 'T1234567890123')))
     t.shot('03-form', '#apply .card:has(#f-name)')
@@ -166,6 +166,7 @@ def take_user(pw, drive):
     t.say('言われたとおり見積書を付けて、もう一度「チェックに出す」を押します。番号と証憑フォルダは、そのままです。',
           lambda: (t.move_to(t.page.locator('#f-files')), t.page.locator('#f-files').set_input_files(str(mitsu2)), t.idle(600),
                    t.page.locator('#filebox select').first.select_option('見積書'),
+                   t.page.locator('#f-invoice').input_value() or t.page.locator('#f-invkind').select_option('なし'),
                    t.click('#btn-submit'), t.wait_text('をチェックに出しました'), t.idle(1000)))
     t.say('「抜けているもの」には、足りない証憑などが自動で出ます。ここから、そのまま上げることもできます。',
           lambda: (t.tab('gaps'), top(t), t.move_to(t.page.locator('#gaps-list tr').nth(1))))

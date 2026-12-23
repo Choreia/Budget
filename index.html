@@ -474,11 +474,13 @@
                 <input type="text" id="f-vendor" list="dl-vendor" placeholder="店名・会社名">
                 <datalist id="dl-vendor"></datalist>
               </div>
-              <div class="field">
+              <div class="field" id="inv-field">
                 <label for="f-invoice">インボイスNo</label>
+                <select id="f-invkind" aria-label="インボイスNo" style="margin-bottom:6px"></select>
                 <input type="text" id="f-invoice" list="dl-invoice" placeholder="T1234567890123">
                 <datalist id="dl-invoice"></datalist>
-                <div class="hint">仕訳に要ります。請求書の登録番号です。立替なら空で構いません。</div>
+                <button type="button" class="btn ghost sm" id="btn-invsearch" style="margin-top:6px">番号をWEB検索</button>
+                <div class="hint">仕訳に要ります。書類に番号がなければ、WEB検索で調べて入れてください。</div>
               </div>
             </div>
             <div class="row2">
@@ -773,7 +775,7 @@ var EN = {
   '費用負担部門':'Cost-Bearing Department',
   '項目（勘定科目）':'Account Item','迷ったら「ほかを探す」から近いものを選んでください。違っていれば承認者が差し戻します。':'If unsure, pick the closest one under "Search others". The approver will send it back if it is wrong.',
   '購入先':'Vendor','店名・会社名':'Shop Name / Company Name',
-  'インボイスNo':'Invoice No.','仕訳に要ります。請求書の登録番号です。立替なら空で構いません。':'Required for journal entries. This is the registration number on the invoice. Leave blank for employee reimbursements.',
+  'インボイスNo':'Invoice No.','仕訳に要ります。書類に番号がなければ、WEB検索で調べて入れてください。':'Required for journal entries. If it is not on the document, search the web and enter it.','番号をWEB検索':'Search the web',
   '支払方法':'Payment Method','立替の精算は、ここに入れたあと別にマネーフォワードで申請してください。':'For employee reimbursements, file the expense claim separately as before.',
   '納品先':'Delivery Location','D-BASE / M2事務所 など':'Bengaluru office / Pune office / Mumbai office',
   '事業（補助事業のときだけ）':'Project (Only for subsidized projects)','事業によって必要な証憑が変わります。':'Required evidence changes depending on the project.',
@@ -955,6 +957,7 @@ function applyLang(){
   if($('hint-net')) $('hint-net').textContent = en ? ('Automatically calculated at '+rate+'%. Please correct if it is different.') : (rate+'%で自動計算。違うときは直してください。');
   if($('btn-lang')) $('btn-lang').textContent = en ? '日本語' : 'English';
   if($('f-noev')) renderNoEv($('f-noev').value==='その他' ? ($('f-noev-text').value || 'その他') : $('f-noev').value);
+  if($('f-invkind')) renderInvKind($('f-invkind').value);
   var IN = localeOf()==='in';
   if($('f-invoice')){
     $('f-invoice').placeholder = IN ? '22AAAAA0000A1Z5' : 'T1234567890123';
@@ -985,7 +988,7 @@ function applyLang(){
 }
 function toggleLang(){ try{ localStorage.setItem(LANG_KEY, isEn()?'ja':'en'); }catch(e){} applyLang(); if($('appmain') && !$('appmain').hidden){ try{ renderAll(); }catch(e){} } }
 
-var BUILD = '2026-12-22 v65';
+var BUILD = '2026-12-23 v66';
 var SCHEMA_VERSION = 4;
 /* 書き込み役（apps-script/Code.gs の GAS_VERSION）がこれより古ければ、管理者に貼り直しを促す。 */
 var GAS_WANT = 7;
@@ -2089,6 +2092,35 @@ function evNeeded(e){
 }
 /* 登録番号（T＋13桁）。インドの GSTIN は対象外。 */
 function isJpInvoiceNo(v){ return /^T\d{13}$/.test(String(v==null?'':v).replace(/[\s\-ー－]/g,'').toUpperCase()); }
+function cleanInvoiceNo(v){ return String(v==null?'':v).normalize('NFKC').replace(/[\s\-ー－]/g,'').toUpperCase(); }
+/* インボイス番号は、記入する人が調べて「あり／なし」を必ず選ぶ（名波さん 2026-12-23）。
+   「分からない」は選択肢に入れない。立替（番号はマネーフォワード側で入れる）とインドは対象外。
+   「なし」はシートの列を増やさず「備考」に1行で残す。 */
+var INVNONE_MARK = '【インボイスなし】';
+var INVNONE_TEXT = '検索したが登録がなかった';
+function noteLine(note, mark, text){
+  var rest = String(note==null?'':note).split('\n').filter(function(x){ return x && x.indexOf(mark)!==0; });
+  if(text) rest.push(mark + text.replace(/\s+/g,' '));
+  return rest.join('\n');
+}
+function invNone(e){
+  return !e['インボイスNo'] && String(e['備考']||'').split('\n').some(function(x){ return x.indexOf(INVNONE_MARK)===0; });
+}
+function invNoneLabel(){ return T('なし（検索したが登録がなかった）','None (searched, not registered)'); }
+function invAsked(){ return localeOf()!=='in' && !isReimb($('f-pay').value); }
+function renderInvKind(kind){
+  $('f-invkind').innerHTML = [['',T('選んでください','Choose')],['あり',T('あり（番号を入力）','Yes (enter the number)')],['なし',invNoneLabel()]]
+    .map(function(x){ return '<option value="'+x[0]+'"'+(x[0]===kind?' selected':'')+'>'+esc(x[1])+'</option>'; }).join('');
+  syncInv();
+}
+/* 番号が入ったら（手入力・読み取り・直すとき）「あり」に合わせる */
+function syncInv(){
+  if($('f-invoice').value.trim()) $('f-invkind').value = 'あり';
+  var IN = localeOf()==='in';
+  $('inv-field').hidden = !IN && isReimb($('f-pay').value);
+  $('f-invkind').hidden = $('btn-invsearch').hidden = IN;
+  $('f-invoice').hidden = !IN && $('f-invkind').value==='なし';
+}
 /* 請求書・領収書・納品書のどれか1枚は要る */
 function hasEither(e){
   return EV_EITHER.some(function(t){ return String(e[t]||'').toUpperCase()==='TRUE'; });
@@ -2104,9 +2136,7 @@ function noEvOf(note){
   return line ? line.slice(NOEV_MARK.length).trim() : '';
 }
 function withNoEv(note, reason){
-  var rest = String(note==null?'':note).split('\n').filter(function(x){ return x && x.indexOf(NOEV_MARK)!==0; });
-  if(reason) rest.push(NOEV_MARK + reason.replace(/\s+/g,' '));
-  return rest.join('\n');
+  return noteLine(note, NOEV_MARK, reason);
 }
 function noEvReason(e){
   return (hasEither(e) || isReimb(e['支払方法'])) ? '' : noEvOf(e['備考']);
@@ -2122,8 +2152,8 @@ function renderNoEv(reason){
     '<select id="f-noev"><option value="">'+esc(T('届く（いま付ける・あとから足す）','It will (attach now or later)'))+'</option>'+
     NOEV_REASONS.map(function(x){ return '<option value="'+esc(x[0])+'"'+(sel===x[0]?' selected':'')+'>'+esc(T(x[0],x[1]))+'</option>'; }).join('')+'</select>'+
     '<input type="text" id="f-noev-text" style="margin-top:6px" placeholder="'+esc(T('理由を短く書いてください','Briefly explain why'))+'" value="'+esc(sel==='その他' && reason!=='その他' ? reason : '')+'"'+(sel==='その他'?'':' hidden')+'>'+
-    '<div class="hint">'+esc(T('選ぶと「請求書がまだです」が出なくなります。理由は承認者と経理に見えます。',
-                               'Choosing a reason clears the "invoice missing" alert. Approvers and accounting can see the reason.'))+'</div>';
+    '<div class="hint">'+esc(T('選んだときは、代わりに金額が分かるもの（画面のスクショ・メールなど）を必ず付けてください。理由は承認者と経理に見えます。',
+                               'If you choose a reason, you must attach something that shows the amount (screenshot, email, etc.). Approvers and accounting can see the reason.'))+'</div>';
   $('f-noev').onchange = function(){ $('f-noev-text').hidden = this.value!=='その他'; };
 }
 function noEvInput(){
@@ -2145,7 +2175,7 @@ function journalMissing(e){
   if(!num(e['税込'])) m.push('税込金額');
   if(!e['支払方法']) m.push('支払方法');
   if(!hasEither(e)) m.push('請求書・領収書・納品書');
-  if(!e['インボイスNo'] && !isReimb(e['支払方法'])) m.push('インボイスNo');
+  if(!e['インボイスNo'] && !invNone(e) && !isReimb(e['支払方法'])) m.push('インボイスNo');
   return m;
 }
 function endOfNextMonth(from){
@@ -2201,6 +2231,7 @@ function updateRoute(){
   else { pill.textContent=tx('今回は不要'); pill.className='pill p-mute'; bar.classList.remove('hot'); }
   if(!$('f-noev')) renderNoEv('');
   $('noev-box').hidden = isReimb($('f-pay').value);
+  syncInv();
   var need = evNeeded({'支払方法':$('f-pay').value, '税込':g, '事業':$('f-project').value});
   $('hint-evidence').textContent = need.length ? (tx('この条件だと ') + need.map(tx).join(isEn()?', ':'・') + tx(' が要ります。あとから足せます。')) : tx('見積書・請求書など。あとから足せます。');
 }
@@ -2218,8 +2249,26 @@ async function submitEntry(asDraft){
   if(!$('f-pay').value) err.push('支払方法');
   if(purposesFor(form.item).length && !form.purpose) err.push('何のために使うか');
   if($('f-noev') && $('f-noev').value==='その他' && !isReimb($('f-pay').value) && !noEvInput()) err.push(T('請求書が届かない理由','Reason no invoice will arrive'));
+  var invKind = invAsked() ? $('f-invkind').value : '';
+  var invNo = $('f-invoice').value.trim();
+  if(invAsked()){
+    invNo = invKind==='なし' ? '' : cleanInvoiceNo(invNo);
+    if(!invKind) err.push(T('インボイスNoの「あり・なし」','Invoice No. (yes / none)'));
+    else if(invKind==='あり' && !invNo) err.push('インボイスNo');
+  }
   if(err.length && !asDraft){
     $('form-err').innerHTML = '<div class="err">'+esc(err.map(tx).join(isEn()?', ':'・'))+' '+tx('が空です。埋めてから出してください。')+'</div>';
+    $('form-err').scrollIntoView({behavior:'smooth', block:'center'});
+    return;
+  }
+  var stop = '';
+  if(invNo && invAsked() && !isJpInvoiceNo(invNo)) stop = T('インボイスNoは T と数字13桁です。','The invoice number is T followed by 13 digits.');
+  // 請求書が来ない理由を選んだら、金額が分かる代わりの証憑を必ず付ける（名波さん 2026-12-23）
+  var anyEv = pendingFiles.length || EV_TYPES.some(function(t){ return editingTypes ? editingTypes[t] : (editing && String(editing[t]||'').toUpperCase()==='TRUE'); });
+  if(!stop && noEvInput() && !anyEv) stop = T('請求書がないときは、代わりに金額が分かるもの（画面のスクショ・メールなど）を証憑に付けてください。',
+    'Without an invoice, please attach something that shows the amount (screenshot, email, etc.).');
+  if(stop && !asDraft){
+    $('form-err').innerHTML = '<div class="err">'+esc(stop)+'</div>';
     $('form-err').scrollIntoView({behavior:'smooth', block:'center'});
     return;
   }
@@ -2269,7 +2318,7 @@ async function submitEntry(asDraft){
       '検収日': $('f-accepted').value, '証憑フォルダ': folder ? folder.webViewLink : '',
       '目的': form.purpose || '', '勘定科目': accountFor(form.item, form.purpose, form.dept),
       '発注日': $('f-order').value, '納品予定日': $('f-plan').value,
-      '納品先': $('f-deliver').value.trim(), 'インボイスNo': $('f-invoice').value.trim(),
+      '納品先': $('f-deliver').value.trim(), 'インボイスNo': invNo,
       'GST率': localeOf()==='in' ? num($('f-gst').value) : '',
       'TDS率': localeOf()==='in' ? num($('f-tds').value) : '',
       'TDS額': localeOf()==='in' ? Math.round(net * num($('f-tds').value) / 100) : '',
@@ -2284,6 +2333,7 @@ async function submitEntry(asDraft){
     e['支払期限'] = dueOf(e);
     // 請求書などが入ったら、届かない理由は要らないので消す
     e['備考'] = withNoEv(ed ? ed['備考'] : '', hasEither(e) ? '' : noEvInput());
+    e['備考'] = noteLine(e['備考'], INVNONE_MARK, invKind==='なし' ? INVNONE_TEXT : '');
     if(ed){
       // 元の行を直す。フォームに無い列（チェック者など）も引き継ぎ、差し戻しの理由だけ消す（経緯は履歴に残る）
       var before = ed['状態'];
@@ -2382,7 +2432,7 @@ function clearForm(){
   pendingFiles=[]; $('f-files').value=''; renderFiles(); form.item=''; form.purpose='';
   if($('ocrbox')) $('ocrbox').innerHTML = '';
   Array.prototype.forEach.call(document.querySelectorAll('.ocrfill'), function(el){ el.classList.remove('ocrfill'); });
-  renderNoEv('');
+  renderNoEv(''); renderInvKind('');
   chips($('ch-item'),'項目','item'); updateRoute();
   editing = null; editingExisting = null; editingTypes = null; showEditBanner();
 }
@@ -2408,7 +2458,7 @@ function entryDetails(e){
   add(T('目的','Purpose'), purpose, {skipEmpty:true});
   add(T('勘定科目','Account'), e['勘定科目'], {skipEmpty:true});
   add(tx('購入先'), e['購入先']);
-  add(tx('インボイスNo'), e['インボイスNo']);
+  add(tx('インボイスNo'), e['インボイスNo'] || (invNone(e) ? invNoneLabel() : ''));
   add(tx('税込'), num(e['税込']) ? yen(e['税込']) : '');
   add(tx('税抜'), num(e['税抜']) ? yen(e['税抜']) : '');
   if(inr){
@@ -3146,8 +3196,6 @@ function findGaps(){
       // 項目・支払方法が空のまま承認されたもの（必須にする前の分）は、承認者・経理が差し戻して本人に直してもらう。
       // 本人の画面には、本人がその場で埋められるもの（インボイスNo）だけ出す。差し戻されれば「差し戻し」として出る。
       if(fillRole(e) !== 'all') jm = jm.filter(function(x){ return x==='インボイスNo'; });
-      // 請求書が手元に来ない人は番号も分からない。インボイスNoは経理にだけ出す
-      if(noev && !acc) jm = jm.filter(function(x){ return x!=='インボイスNo'; });
       if(jm.length) out.push({kind:'仕訳', id:e.id, title:e['品名'], sub:sub,
         what:jm.join('・')+'がない',
         why:'これが無いと経理が仕訳を起こせません', who:e['記入者'],
@@ -4130,6 +4178,13 @@ function wire(){
     if(!num($('f-net').value)) $('f-net').value = Math.round(v/(1+TAX)).toLocaleString('ja-JP');
     updateRoute();
   });
+  $('f-invkind').addEventListener('change', function(){ if(this.value==='なし') $('f-invoice').value=''; syncInv(); });
+  $('f-invoice').addEventListener('input', syncInv);
+  $('btn-invsearch').addEventListener('click', function(){
+    var v = $('f-vendor').value.trim();
+    if(!v){ toast(T('先に購入先（会社名）を入れてください','Enter the vendor (company name) first'), true); $('f-vendor').focus(); return; }
+    window.open('https://www.google.com/search?q='+encodeURIComponent(v+'_インボイス番号'), '_blank', 'noopener');
+  });
   $('f-pay').addEventListener('change', function(){
     $('tatebox').hidden = !isReimb(this.value);
     updateRoute();
@@ -4309,7 +4364,7 @@ function reopen(row, asCopy){
   form.genpon = e['原本郵送'] || '無';
   chips($('ch-dept'),'部門','dept'); chips($('ch-item'),'項目','item');
   $('tatebox').hidden = !isReimb($('f-pay').value);
-  renderNoEv(noEvOf(e['備考']));
+  renderNoEv(noEvOf(e['備考'])); renderInvKind(invNone(e) ? 'なし' : '');
   updateRoute();
   showEditBanner();
   $('f-name').scrollIntoView({behavior:'smooth', block:'center'});
